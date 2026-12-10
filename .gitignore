@@ -1,4 +1,6 @@
 # Secrets and local configuration
+google-services.json
+**/google-services.json
 .env
 .env.*
 !.env.example

@@ -1,0 +1,147 @@
+name: Release APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform and build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+
+      - name: Restore permanent release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.SHYLY_KEYSTORE_BASE64 }}
+          SHYLY_STORE_PASSWORD: ${{ secrets.SHYLY_STORE_PASSWORD }}
+          SHYLY_KEY_ALIAS: ${{ secrets.SHYLY_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" || { echo "Missing SHYLY_KEYSTORE_BASE64 secret"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/shyly-release.jks"
+          chmod 600 "$RUNNER_TEMP/shyly-release.jks"
+          # Prove the restored keystore opens and contains the expected alias (no secrets printed).
+          keytool -list -keystore "$RUNNER_TEMP/shyly-release.jks" \
+            -storepass:env SHYLY_STORE_PASSWORD -alias "$SHYLY_KEY_ALIAS" >/dev/null
+          echo "Keystore restored and alias verified."
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          SHYLY_CHAT_URL: ${{ secrets.SHYLY_CHAT_URL }}
+          SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
+          SHYLY_KEYSTORE_PATH: ${{ runner.temp }}/shyly-release.jks
+          SHYLY_KEY_ALIAS: ${{ secrets.SHYLY_KEY_ALIAS }}
+          SHYLY_STORE_PASSWORD: ${{ secrets.SHYLY_STORE_PASSWORD }}
+          SHYLY_KEY_PASSWORD: ${{ secrets.SHYLY_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify APK
+        working-directory: android
+        env:
+          SHYLY_KEYSTORE_PATH: ${{ runner.temp }}/shyly-release.jks
+          SHYLY_STORE_PASSWORD: ${{ secrets.SHYLY_STORE_PASSWORD }}
+          SHYLY_KEY_ALIAS: ${{ secrets.SHYLY_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK" || { echo "FAIL: expected release APK not found at $APK"; exit 1; }
+          echo "APK: $APK"
+
+          BT=$(find "$ANDROID_HOME/build-tools" -name aapt2 -printf '%h\n' | head -1)
+          AAPT2="$BT/aapt2"
+          APKSIGNER="$BT/apksigner"
+          BADGING=$("$AAPT2" dump badging "$APK")
+
+          echo "== Badging (package / SDK / arch) =="
+          echo "$BADGING" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:|^application-label:"
+
+          # 1. Package name
+          echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'" \
+            || { echo "FAIL: package is not ai.shyly.assistant"; exit 1; }
+
+          # 2. minSdk 26
+          echo "$BADGING" | grep -q "^sdkVersion:'26'" \
+            || { echo "FAIL: minSdk is not 26"; exit 1; }
+
+          # 3. targetSdk 35
+          echo "$BADGING" | grep -q "^targetSdkVersion:'35'" \
+            || { echo "FAIL: targetSdk is not 35"; exit 1; }
+
+          # 4. Signature verifies (v2/v3 scheme — jarsigner cannot verify these)
+          echo "== Signature =="
+          "$APKSIGNER" verify --verbose "$APK"
+
+          # 5. Signature certificate matches the stored keystore (normalize both digests)
+          APK_DIGEST=$("$APKSIGNER" verify --print-certs "$APK" \
+            | sed -n 's/.*SHA-256 digest: \(.*\)/\1/p' | head -1 | tr '[:lower:]' '[:upper:]' | tr -d ':')
+          KEY_DIGEST=$(keytool -list -v -keystore "$SHYLY_KEYSTORE_PATH" \
+            -storepass:env SHYLY_STORE_PASSWORD -alias "$SHYLY_KEY_ALIAS" \
+            | sed -n 's/.* SHA256: \(.*\)/\1/p' | head -1 | tr '[:lower:]' '[:upper:]' | tr -d ':')
+          echo "APK signer SHA-256: ${APK_DIGEST:-<none>}"
+          echo "Keystore SHA-256:   ${KEY_DIGEST:-<none>}"
+          test -n "$APK_DIGEST" && test -n "$KEY_DIGEST" || { echo "FAIL: could not read digests"; exit 1; }
+          test "$APK_DIGEST" = "$KEY_DIGEST" || { echo "FAIL: APK signature does not match stored keystore"; exit 1; }
+
+          # 6. Release gateway embedded; debug gateway absent
+          rm -rf "$RUNNER_TEMP/apk" && mkdir -p "$RUNNER_TEMP/apk"
+          unzip -oq "$APK" 'classes*.dex' -d "$RUNNER_TEMP/apk"
+          DEX_FILES=$(find "$RUNNER_TEMP/apk" -name 'classes*.dex')
+          test -n "$DEX_FILES" || { echo "FAIL: no dex files extracted from APK"; exit 1; }
+          echo "Scanned dex files: $(echo "$DEX_FILES" | wc -l)"
+
+          grep -aq 'shyly-ai-1.onrender.com/v1/chat' $DEX_FILES \
+            || { echo "FAIL: live gateway URL not embedded"; exit 1; }
+          if grep -aq '127.0.0.1:8765' $DEX_FILES; then
+            echo "FAIL: debug gateway URL embedded in release build"; exit 1
+          fi
+
+          # 7. Credential scan — NARROW, DEX-ONLY, NOT A PROOF OF ABSENCE.
+          # Scope: the compiled Kotlin/Java code in classes*.dex only.
+          # It does NOT inspect resources, assets, native libraries, the
+          # manifest, or the signing block, and a clean result does not
+          # establish that the APK is free of secrets. It only catches the
+          # specific high-confidence markers below appearing in dex strings.
+          # Deliberately narrow to avoid failing on innocuous library strings
+          # such as the identifiers "storePassword" / "keyPassword".
+          echo "== Credential marker scan (dex only, narrow) =="
+          if grep -aqE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' $DEX_FILES; then
+            echo "FAIL: PEM private key block found in dex"; exit 1
+          fi
+          if grep -aqE 'AIza[0-9A-Za-z_-]{35}' $DEX_FILES; then
+            echo "NOTE: a Google API key string is present in dex."
+            echo "      BuildConfig.FIREBASE_KEY is expected to be a public"
+            echo "      Firebase Web API key; confirm it is not a restricted secret."
+          fi
+          echo "Dex credential scan finished (see scope note above)."
+          echo "All checks passed."
+
+          cp "$APK" "$RUNNER_TEMP/shyly-release.apk"
+
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shyly-ai-release-apk
+          path: ${{ runner.temp }}/shyly-release.apk
+          if-no-files-found: error
+          retention-days: 90
