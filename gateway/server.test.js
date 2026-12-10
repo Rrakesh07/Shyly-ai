@@ -10,10 +10,12 @@ const testConfig = extra => ({ url: 'https://api.example.test/chat/completions',
 const authenticateTestUser = async token => { if (token !== 'valid-test-token') throw Object.assign(new Error('unauthorized'), { status: 401 }); return 'test-user'; };
 
 
-test('Render listener configuration validates the assigned host and port', async () => {
-  assert.deepEqual(listenOptions({ HOST: '0.0.0.0', PORT: '10000' }), { host: '0.0.0.0', port: 10000 });
-  assert.throws(() => listenOptions({ PORT: '0' }), /Invalid HOST or PORT/);
-  assert.throws(() => listenOptions({ PORT: 'NaN' }), /Invalid HOST or PORT/);
+test('Render listener configuration binds publicly and uses PORT with a default', async () => {
+  assert.deepEqual(listenOptions({}), { host: '0.0.0.0', port: 10000 });
+  assert.deepEqual(listenOptions({ HOST: '127.0.0.1', PORT: '4321' }), { host: '0.0.0.0', port: 4321 });
+  assert.deepEqual(listenOptions({ PORT: '10000' }), { host: '0.0.0.0', port: 10000 });
+  assert.throws(() => listenOptions({ PORT: '0' }), /Invalid PORT/);
+  assert.throws(() => listenOptions({ PORT: 'NaN' }), /Invalid PORT/);
 });
 const health = port => new Promise((resolve, reject) => {
   http.get({ hostname: '127.0.0.1', port, path: '/healthz', headers: { host: `127.0.0.1:${port}` } }, res => {

@@ -3,17 +3,17 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
-const DEFAULT_HOST = '127.0.0.1';
-const DEFAULT_PORT = 8765;
+const DEFAULT_HOST = '0.0.0.0';
+const DEFAULT_PORT = 10000;
 const HEALTH_PATH = '/healthz';
 const FIREBASE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'));
 
 export function listenOptions(env = process.env) {
   const rawPort = env.PORT ?? String(DEFAULT_PORT);
   const port = Number(rawPort);
-  const host = env.HOST ?? DEFAULT_HOST;
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[\w.:\-[\]]{1,253}$/.test(host)) {
-    throw new Error('Invalid HOST or PORT.');
+  const host = DEFAULT_HOST;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid PORT.');
   }
   return { host, port };
 }
