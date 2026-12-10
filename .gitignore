@@ -1,0 +1,27 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+local.properties
+*.properties.local
+credentials.json
+service-account*.json
+*service-account*.json
+
+# Signing keys and certificates
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Android and Gradle generated files
+.gradle/
+**/.gradle/
+**/build/
+local.properties
+
+# Node generated dependencies and logs
+node_modules/
+npm-debug.log*

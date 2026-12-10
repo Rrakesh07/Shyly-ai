@@ -1,0 +1,61 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+val gateway = providers.environmentVariable("SHYLY_CHAT_URL").orElse("").get()
+val firebaseKey = providers.environmentVariable("SHYLY_FIREBASE_CLIENT_KEY").orElse("").get()
+require(gateway.isEmpty() || Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
+require(firebaseKey.isEmpty() || Regex("[A-Za-z0-9_-]{16,100}").matches(firebaseKey)) { "Invalid Firebase public client key format" }
+val signingFields = listOf("SHYLY_KEYSTORE_PATH", "SHYLY_KEY_ALIAS", "SHYLY_STORE_PASSWORD", "SHYLY_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
+val hasSigning = signingFields.all { !it.isNullOrBlank() }
+require(hasSigning || signingFields.all { it == null }) { "Supply all four release signing settings together" }
+android {
+    namespace = "ai.shyly.assistant"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "ai.shyly.assistant"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "CHAT_URL", "\"$gateway\"")
+        buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")
+    }
+    if (hasSigning) signingConfigs.create("production") {
+        storeFile = file(requireNotNull(signingFields[0]))
+        keyAlias = signingFields[1]
+        storePassword = signingFields[2]
+        keyPassword = signingFields[3]
+    }
+    buildTypes {
+        release {
+            if (hasSigning) {
+                require(gateway.isNotEmpty() && firebaseKey.isNotEmpty()) { "Release signing requires gateway and Firebase client configuration" }
+                signingConfig = signingConfigs.getByName("production")
+            }
+        }
+        debug { buildConfigField("String", "CHAT_URL", "\"http://127.0.0.1:8765/v1/chat\"") } }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true; buildConfig = true }
+}
+dependencies {
+    val bom = platform("androidx.compose:compose-bom:2024.10.01")
+    implementation(bom)
+    androidTestImplementation(bom)
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
+    implementation("androidx.compose.material3:material3")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}

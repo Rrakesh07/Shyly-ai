@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: shyly-ai-gateway
+    runtime: node
+    rootDir: gateway
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: SHYLY_UPSTREAM_URL
+        sync: false
+      - key: SHYLY_UPSTREAM_MODEL
+        sync: false
+      - key: SHYLY_UPSTREAM_KEY
+        sync: false

@@ -1,0 +1,8 @@
+{
+  "name": "shyly-local-debug-gateway",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.js", "test": "node --test" },
+  "dependencies": { "jose": "^5.9.6" }
+}
