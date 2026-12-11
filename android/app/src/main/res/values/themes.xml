@@ -1,0 +1,15 @@
+<resources>
+    <style name="Theme.Shyly" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#5475FF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F5F6FF</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.Shyly.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/shyly_splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/shyly_logo_symbol</item>
+        <item name="postSplashScreenTheme">@style/Theme.Shyly</item>
+    </style>
+</resources>

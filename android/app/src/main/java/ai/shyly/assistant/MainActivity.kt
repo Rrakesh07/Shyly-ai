@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -17,9 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import ai.shyly.assistant.ui.brand.ShylyBrandLockup
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[ChatModel::class.java]
@@ -32,6 +35,7 @@ class MainActivity : ComponentActivity() {
                     var password by remember { mutableStateOf("") }
                     var createAccount by rememberSaveable { mutableStateOf(false) }
                     Column(Modifier.safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ShylyBrandLockup(showTagline = true, modifier = Modifier.padding(bottom = 12.dp))
                         Text(if (createAccount) "Create your SHYLY AI account" else "Sign in to SHYLY AI")
                         OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -84,7 +88,7 @@ internal fun ChatScreen(messages: List<Message>, enabled: Boolean, send: (String
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.scrollToItem(0) }
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Shyly", style = MaterialTheme.typography.headlineMedium)
+            ShylyBrandLockup(compact = true)
             Text(if (enabled) "Chat gateway" else "Chat is available in debug builds only.", style = MaterialTheme.typography.labelLarge)
             if (messages.isEmpty() && enabled) Text("Send a message to start a conversation.")
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
