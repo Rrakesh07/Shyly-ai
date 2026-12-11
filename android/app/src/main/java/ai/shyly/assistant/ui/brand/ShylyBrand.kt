@@ -50,7 +50,7 @@ internal fun ShylyBrandLockup(
                 Text(
                     "SHYLY",
                     style = MaterialTheme.typography.titleLarge.copy(
-                        color = ShylyBrandColors.Ink,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = if (compact) 18.sp else 24.sp,
                         letterSpacing = if (compact) 1.1.sp else 1.8.sp,
                     ),
@@ -59,7 +59,7 @@ internal fun ShylyBrandLockup(
                     " AI",
                     style = MaterialTheme.typography.titleLarge.copy(
                         brush = Brush.linearGradient(
-                            listOf(ShylyBrandColors.Blue, ShylyBrandColors.Violet, ShylyBrandColors.Cyan),
+                            listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.tertiary),
                         ),
                         fontSize = if (compact) 18.sp else 24.sp,
                         letterSpacing = if (compact) 0.7.sp else 1.sp,
@@ -70,7 +70,7 @@ internal fun ShylyBrandLockup(
                 Text(
                     "INTELLIGENCE, IN FLOW",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = ShylyBrandColors.Ink.copy(alpha = 0.68f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         letterSpacing = 1.45.sp,
                     ),
                 )
