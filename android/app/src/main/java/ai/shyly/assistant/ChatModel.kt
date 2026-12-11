@@ -18,6 +18,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private var prefs = app.getSharedPreferences("chat", 0)
     private var token = ""
     var signedIn by mutableStateOf(false); private set
+    var userEmail by mutableStateOf(""); private set
     var signingIn by mutableStateOf(false); private set
     var loginError by mutableStateOf(""); private set
     private var loginCall: Call? = null
@@ -68,6 +69,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     prefs = getApplication<Application>().getSharedPreferences("chat_$slot", 0)
                     messages = Transcript.restore(prefs.getString("history", "[]") ?: "[]")
                     token = session.idToken
+                    userEmail = email.trim()
                     signedIn = true
                 }
             }
@@ -79,7 +81,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() {
         loginCall?.cancel(); loginCall = null; signingIn = false
-        stop(); token = ""; signedIn = false; messages = emptyList()
+        stop(); token = ""; userEmail = ""; signedIn = false; messages = emptyList()
     }
     fun send(text: String) {
         if (text.isBlank()) return

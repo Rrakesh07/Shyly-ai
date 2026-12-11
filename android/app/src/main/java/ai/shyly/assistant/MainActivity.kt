@@ -7,18 +7,26 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -45,22 +53,19 @@ class MainActivity : ComponentActivity() {
             val themeMode by themeModel.themeMode.collectAsState()
             ShylyTheme(themeMode) {
                 ShylyBackdrop {
-                    if (BuildConfig.CHAT_URL.isEmpty() || BuildConfig.FIREBASE_KEY.isEmpty()) {
-                        ConfigurationNotice()
-                    } else if (!model.signedIn) {
-                        AuthenticationScreen(
+                    when (destinationFor(
+                        configured = BuildConfig.CHAT_URL.isNotEmpty() && BuildConfig.FIREBASE_KEY.isNotEmpty(),
+                        signedIn = model.signedIn,
+                        selected = AssistantDestination.HOME,
+                    )) {
+                        AssistantDestination.CONFIGURATION -> ConfigurationNotice()
+                        AssistantDestination.AUTHENTICATION -> AuthenticationScreen(
                             model = model,
                             themeMode = themeMode,
                             onThemeModeSelected = themeModel::setThemeMode,
                         )
-                    } else {
-                        ChatScreen(
-                            messages = model.messages,
-                            enabled = true,
-                            send = model::send,
-                            stop = model::stop,
-                            retry = model::retry,
-                            onSignOut = model::signOut,
+                        else -> AssistantApp(
+                            model = model,
                             themeMode = themeMode,
                             onThemeModeSelected = themeModel::setThemeMode,
                         )
@@ -84,32 +89,493 @@ private fun ConfigurationNotice() {
 }
 
 @Composable
-private fun ScreenHeader(
+private fun AuthenticationHeader(themeMode: ShylyThemeMode, onThemeModeSelected: (ShylyThemeMode) -> Unit) {
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        ShylyBrandLockup(compact = true)
+        TextButton(onClick = { showAppearance = true }) { Text("Appearance") }
+    }
+    if (showAppearance) AppearanceDialog(themeMode, onThemeModeSelected) { showAppearance = false }
+}
+
+@Composable
+private fun AssistantApp(
+    model: ChatModel,
     themeMode: ShylyThemeMode,
     onThemeModeSelected: (ShylyThemeMode) -> Unit,
-    signedIn: Boolean,
-    onSignOut: () -> Unit = {},
 ) {
-    var showAppearance by rememberSaveable { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(bottom = 20.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ShylyBrandLockup(compact = true)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showAppearance = true }) {
-                Text("Appearance", style = MaterialTheme.typography.labelLarge)
+    var selected by rememberSaveable { mutableStateOf(AssistantDestination.HOME) }
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val section = destinationFor(configured = true, signedIn = model.signedIn, selected = selected)
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
+                listOf(
+                    AssistantDestination.HOME to "Home",
+                    AssistantDestination.CHATS to "Chats",
+                    AssistantDestination.EXPLORE to "Explore",
+                    AssistantDestination.PROFILE to "Profile",
+                ).forEach { (destination, label) ->
+                    NavigationBarItem(
+                        selected = selected == destination,
+                        onClick = { selected = destination },
+                        icon = { AssistantGlyph(destination, selected == destination) },
+                        label = { Text(label) },
+                        alwaysShowLabel = true,
+                    )
+                }
             }
-            if (signedIn) TextButton(onClick = onSignOut) { Text("Sign out") }
+        },
+    ) { contentPadding ->
+        androidx.compose.animation.AnimatedContent(
+            targetState = section,
+            modifier = Modifier.fillMaxSize().padding(contentPadding),
+            label = "section transition",
+        ) { destination ->
+            saveableStateHolder.SaveableStateProvider(destination.name) {
+                when (destination) {
+                    AssistantDestination.HOME -> AssistantHomeScreen(
+                        userEmail = model.userEmail,
+                        messages = model.messages,
+                        onSend = { text -> model.send(text); selected = AssistantDestination.CHATS },
+                        onOpenChats = { selected = AssistantDestination.CHATS },
+                    )
+                    AssistantDestination.CHATS -> ChatScreen(
+                        messages = model.messages,
+                        enabled = true,
+                        send = model::send,
+                        stop = model::stop,
+                        retry = model::retry,
+                    )
+                    AssistantDestination.EXPLORE -> ExploreScreen(
+                        enabled = model.messages.lastOrNull()?.status != Status.STREAMING,
+                        onTryPrompt = { prompt -> model.send(prompt); selected = AssistantDestination.CHATS },
+                    )
+                    AssistantDestination.PROFILE -> ProfileScreen(
+                        userEmail = model.userEmail,
+                        themeMode = themeMode,
+                        onThemeModeSelected = onThemeModeSelected,
+                        onSignOut = model::signOut,
+                    )
+                    else -> Unit
+                }
+            }
         }
     }
-    if (showAppearance) {
-        AppearanceDialog(
-            selectedMode = themeMode,
-            onModeSelected = onThemeModeSelected,
-            onDismiss = { showAppearance = false },
-        )
+}
+
+@Composable
+private fun ScreenTitle(title: String, subtitle: String? = null) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        ShylyBrandLockup(compact = true)
+        Spacer(Modifier.weight(1f))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun AssistantHomeScreen(
+    userEmail: String,
+    messages: List<Message>,
+    onSend: (String) -> Unit,
+    onOpenChats: () -> Unit,
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    val last = messages.lastOrNull()
+    val orbState = orbStateFor(last?.status, last?.note.orEmpty())
+    val displayName = userEmail.substringBefore('@').substringBefore('.').ifBlank { "there" }
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    Column(Modifier.fillMaxSize()) {
+        ScreenTitle("Assistant", "Personal AI")
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Text(greetingForHour(java.time.LocalTime.now().hour), style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(displayName, style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(10.dp))
+            AssistantOrb(orbState, Modifier.size(184.dp))
+            Text(orbState.label(), style = MaterialTheme.typography.labelLarge, color = orbState.tint())
+            if (orbState == AssistantOrbState.ERROR && last?.note?.isNotBlank() == true) {
+                Text(last.note, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(20.dp))
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f).testTag("home-draft"),
+                        placeholder = { Text("Ask SHYLY anything…") },
+                        maxLines = 3,
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
+                            val prompt = draft.trim()
+                            if (prompt.isNotEmpty()) { onSend(prompt); draft = "" }
+                        }),
+                    )
+                    Button(
+                        enabled = draft.isNotBlank() && orbState != AssistantOrbState.THINKING,
+                        onClick = { val prompt = draft.trim(); if (prompt.isNotEmpty()) { onSend(prompt); draft = "" } },
+                        modifier = Modifier.sizeIn(minWidth = 52.dp, minHeight = 52.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) { Text("Send") }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center) {
+                    IconButton(onClick = {}, enabled = false, modifier = Modifier.size(40.dp)) {
+                        AssistantGlyph(AssistantDestination.HOME, selected = false, microphone = true)
+                    }
+                    Text("Voice input arrives in Stage 5", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            SectionLabel("Try asking")
+            val suggestions = listOf("Help me plan my day", "Explain a complex idea simply", "Help me write a thoughtful message")
+            suggestions.forEach { prompt ->
+                SuggestionRow(prompt, enabled = orbState != AssistantOrbState.THINKING, onClick = { onSend(prompt) })
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                SectionLabel("Recent conversation")
+                TextButton(onClick = onOpenChats) { Text("Open chat") }
+            }
+            val latestPrompt = messages.lastOrNull { it.role == "user" }
+            if (latestPrompt == null) {
+                GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                    Text("Your recent conversations will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                Surface(
+                    onClick = onOpenChats,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text("Current conversation", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        Text(latestPrompt.content, Modifier.padding(top = 4.dp), maxLines = 2,
+                            color = MaterialTheme.colorScheme.onSurface)
+                        Text("${messages.count { it.role == "user" }} messages · Continue chatting", Modifier.padding(top = 5.dp),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}
+
+private fun greetingForHour(hour: Int): String = when (hour) {
+    in 5..11 -> "Good morning,"
+    in 12..16 -> "Good afternoon,"
+    in 17..21 -> "Good evening,"
+    else -> "Hello,"
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, Modifier.fillMaxWidth().padding(vertical = 5.dp), style = MaterialTheme.typography.titleSmall)
+}
+
+@Composable
+private fun SuggestionRow(text: String, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text("↗", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ExploreScreen(enabled: Boolean, onTryPrompt: (String) -> Unit) {
+    val ideas = listOf(
+        "Writing" to "Help me make this message clear and warm: ",
+        "Learning" to "Explain this topic in simple steps: ",
+        "Planning" to "Help me create a practical plan for ",
+        "Ideas" to "Give me a few thoughtful ideas for ",
+        "Coding" to "Help me understand or improve this code: ",
+        "Summarizing" to "Summarize the key points of this text: ",
+    )
+    Column(Modifier.fillMaxSize()) {
+        ScreenTitle("Explore", "Ways to get started")
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp)) {
+            Text("A few useful starting points", style = MaterialTheme.typography.headlineSmall)
+            Text("Each prompt opens a real conversation with SHYLY AI.", Modifier.padding(top = 4.dp, bottom = 18.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ideas.forEach { (title, prompt) ->
+                Surface(
+                    onClick = { onTryPrompt(prompt) },
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp,
+                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)))),
+                ) {
+                    Column(Modifier.padding(18.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(prompt, Modifier.padding(top = 5.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Start with this prompt  →", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileScreen(
+    userEmail: String,
+    themeMode: ShylyThemeMode,
+    onThemeModeSelected: (ShylyThemeMode) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        ScreenTitle("Profile", "Your account")
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp)) {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Text("Signed in as", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(userEmail, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.titleLarge)
+            }
+            Spacer(Modifier.height(14.dp))
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                Text(themeMode.title, Modifier.padding(top = 3.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { showAppearance = true }, modifier = Modifier.align(Alignment.End)) { Text("Change theme") }
+            }
+            Spacer(Modifier.height(14.dp))
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                ShylyBrandLockup(compact = true)
+                Text("Your personal AI assistant", Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(18.dp))
+            OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Sign out") }
+        }
+    }
+    if (showAppearance) AppearanceDialog(themeMode, onThemeModeSelected) { showAppearance = false }
+}
+
+@Composable
+private fun AssistantOrb(state: AssistantOrbState, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "assistant orb")
+    val duration = if (state == AssistantOrbState.THINKING || state == AssistantOrbState.LISTENING) 1500 else 3200
+    val pulse by transition.animateFloat(
+        initialValue = 0.97f,
+        targetValue = when (state) {
+            AssistantOrbState.IDLE -> 1.025f
+            AssistantOrbState.LISTENING -> 1.075f
+            AssistantOrbState.THINKING -> 1.045f
+            AssistantOrbState.SPEAKING -> 1.09f
+            AssistantOrbState.ERROR -> 1f
+        },
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(durationMillis = duration, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "orb pulse",
+    )
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = if (state == AssistantOrbState.THINKING) 360f else 0f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(durationMillis = 9000, easing = androidx.compose.animation.core.LinearEasing),
+        ),
+        label = "orb flow",
+    )
+    val primary = if (state == AssistantOrbState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    val secondary = when (state) {
+        AssistantOrbState.LISTENING -> MaterialTheme.colorScheme.tertiary
+        AssistantOrbState.ERROR -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.secondary
+    }
+    androidx.compose.foundation.Canvas(modifier.graphicsLayer(scaleX = pulse, scaleY = pulse, rotationZ = rotation)) {
+        val center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height / 2)
+        val radius = size.minDimension * 0.39f
+        drawCircle(Brush.radialGradient(listOf(secondary.copy(alpha = 0.25f), primary.copy(alpha = 0.08f), androidx.compose.ui.graphics.Color.Transparent), center, radius * 1.75f), radius = radius * 1.75f, center = center)
+        drawCircle(Brush.linearGradient(listOf(primary.copy(alpha = 0.85f), secondary.copy(alpha = 0.88f), tertiary.copy(alpha = 0.9f))), radius = radius, center = center)
+        drawCircle(Brush.radialGradient(listOf(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f), androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f), androidx.compose.ui.graphics.Color.Transparent),
+            center = androidx.compose.ui.geometry.Offset(center.x - radius * 0.25f, center.y - radius * 0.3f), radius = radius * 1.05f), radius = radius * 0.82f,
+            center = androidx.compose.ui.geometry.Offset(center.x - radius * 0.08f, center.y - radius * 0.08f))
+        if (state == AssistantOrbState.THINKING || state == AssistantOrbState.LISTENING || state == AssistantOrbState.SPEAKING) {
+            val ringAlpha = if (state == AssistantOrbState.LISTENING) 0.8f else 0.42f
+            drawCircle(color = secondary.copy(alpha = ringAlpha), radius = radius * 1.25f, center = center,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.minDimension * 0.012f))
+            if (state == AssistantOrbState.LISTENING || state == AssistantOrbState.SPEAKING) {
+                val heights = listOf(0.12f, 0.22f, 0.34f, 0.22f, 0.12f)
+                heights.forEachIndexed { index, height ->
+                    val x = center.x + (index - 2) * size.minDimension * 0.064f
+                    drawLine(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
+                        androidx.compose.ui.geometry.Offset(x, center.y - size.minDimension * height),
+                        androidx.compose.ui.geometry.Offset(x, center.y + size.minDimension * height),
+                        strokeWidth = size.minDimension * 0.014f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+private fun AssistantOrbState.label(): String = when (this) {
+    AssistantOrbState.IDLE -> "Ready when you are"
+    AssistantOrbState.LISTENING -> "Listening"
+    AssistantOrbState.THINKING -> "Thinking through your question"
+    AssistantOrbState.SPEAKING -> "Responding"
+    AssistantOrbState.ERROR -> "Something interrupted the response"
+}
+
+@Composable
+private fun AssistantOrbState.tint() = when (this) {
+    AssistantOrbState.ERROR -> MaterialTheme.colorScheme.error
+    AssistantOrbState.LISTENING, AssistantOrbState.SPEAKING -> MaterialTheme.colorScheme.tertiary
+    AssistantOrbState.IDLE, AssistantOrbState.THINKING -> MaterialTheme.colorScheme.primary
+}
+
+@Composable
+internal fun ChatScreen(
+    messages: List<Message>,
+    enabled: Boolean,
+    send: (String) -> Unit,
+    stop: () -> Unit,
+    retry: (() -> Unit)? = null,
+    onSignOut: () -> Unit = {},
+    themeMode: ShylyThemeMode = ShylyThemeMode.SYSTEM,
+    onThemeModeSelected: (ShylyThemeMode) -> Unit = {},
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    val busy = messages.lastOrNull()?.status == Status.STREAMING
+    val list = rememberLazyListState()
+    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        ScreenTitle("Chats", "Your conversation")
+        GlassPanel(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 4.dp), contentPadding = PaddingValues(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Chat with SHYLY", style = MaterialTheme.typography.titleLarge)
+                    Text("A private conversation", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Thinking", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                state = list,
+                reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
+            ) {
+                if (messages.isEmpty() && enabled) item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ShylyBrandLockup()
+                        Spacer(Modifier.height(12.dp))
+                        Text("What would you like to explore?", style = MaterialTheme.typography.titleMedium)
+                        Text("Ask anything to begin.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                items(messages.asReversed()) { message ->
+                    val user = message.role == "user"
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (user) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text(if (user) "You" else "Shyly", style = MaterialTheme.typography.labelLarge,
+                                color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary)
+                            if (message.content.isNotEmpty()) Text(message.content, Modifier.padding(top = 4.dp))
+                            if (message.status == Status.STREAMING) Text("Replying…", Modifier.padding(top = 5.dp),
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (message.status == Status.INTERRUPTED) Text(
+                                listOf("Interrupted", message.note).filter { it.isNotBlank() }.joinToString(" · "),
+                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f).testTag("draft"),
+                    enabled = enabled,
+                    label = { Text("Message") },
+                    maxLines = 4,
+                    shape = MaterialTheme.shapes.medium,
+                )
+                if (!busy && enabled && draft.isBlank() && messages.lastOrNull()?.status == Status.INTERRUPTED && retry != null) {
+                    TextButton(onClick = retry) { Text("Retry") }
+                }
+                if (busy) Button(onClick = stop, shape = MaterialTheme.shapes.medium) { Text("Stop") }
+                else Button(enabled = enabled && draft.isNotBlank(), onClick = { send(draft); draft = "" },
+                    shape = MaterialTheme.shapes.medium) { Text("Send") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantGlyph(destination: AssistantDestination, selected: Boolean, microphone: Boolean = false) {
+    val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        fun p(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * sx, y * sy)
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f * sx,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+        if (microphone) {
+            drawRoundRect(color, topLeft = p(9f, 3f), size = androidx.compose.ui.geometry.Size(6f * sx, 11f * sy), cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f * sx), style = stroke)
+            val path = androidx.compose.ui.graphics.Path().apply { moveTo(6f * sx, 11f * sy); cubicTo(6f * sx, 20f * sy, 18f * sx, 20f * sy, 18f * sx, 11f * sy); moveTo(12f * sx, 20f * sy); lineTo(12f * sx, 23f * sy); moveTo(9f * sx, 23f * sy); lineTo(15f * sx, 23f * sy) }
+            drawPath(path, color, style = stroke)
+        } else when (destination) {
+            AssistantDestination.HOME -> {
+                val path = androidx.compose.ui.graphics.Path().apply { moveTo(3f * sx, 11f * sy); lineTo(12f * sx, 3f * sy); lineTo(21f * sx, 11f * sy); moveTo(5.5f * sx, 9.5f * sy); lineTo(5.5f * sx, 21f * sy); lineTo(18.5f * sx, 21f * sy); lineTo(18.5f * sx, 9.5f * sy); moveTo(10f * sx, 21f * sy); lineTo(10f * sx, 14f * sy); lineTo(14f * sx, 14f * sy); lineTo(14f * sx, 21f * sy) }
+                drawPath(path, color, style = stroke)
+            }
+            AssistantDestination.CHATS -> {
+                val path = androidx.compose.ui.graphics.Path().apply { moveTo(5f * sx, 4f * sy); lineTo(19f * sx, 4f * sy); quadraticTo(21f * sx, 4f * sy, 21f * sx, 6f * sy); lineTo(21f * sx, 16f * sy); quadraticTo(21f * sx, 18f * sy, 19f * sx, 18f * sy); lineTo(10f * sx, 18f * sy); lineTo(5f * sx, 22f * sy); lineTo(5f * sx, 18f * sy); quadraticTo(3f * sx, 18f * sy, 3f * sx, 16f * sy); lineTo(3f * sx, 6f * sy); quadraticTo(3f * sx, 4f * sy, 5f * sx, 4f * sy); close() }
+                drawPath(path, color, style = stroke)
+            }
+            AssistantDestination.EXPLORE -> {
+                drawCircle(color, radius = 9f * sx, center = p(12f, 12f), style = stroke)
+                val path = androidx.compose.ui.graphics.Path().apply { moveTo(15.8f * sx, 8f * sy); lineTo(13.2f * sx, 13.2f * sy); lineTo(8f * sx, 16f * sy); lineTo(10.7f * sx, 10.7f * sy); close() }
+                drawPath(path, color, style = stroke)
+            }
+            AssistantDestination.PROFILE -> {
+                drawCircle(color, radius = 3.7f * sx, center = p(12f, 7.5f), style = stroke)
+                val path = androidx.compose.ui.graphics.Path().apply { moveTo(4f * sx, 21f * sy); cubicTo(4f * sx, 11f * sy, 20f * sx, 11f * sy, 20f * sx, 21f * sy) }
+                drawPath(path, color, style = stroke)
+            }
+            else -> Unit
+        }
     }
 }
 
@@ -128,7 +594,7 @@ private fun AuthenticationScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ScreenHeader(themeMode, onThemeModeSelected, signedIn = false)
+            AuthenticationHeader(themeMode, onThemeModeSelected)
             Spacer(Modifier.height(18.dp))
             ShylyBrandLockup(showTagline = true)
             Spacer(Modifier.height(28.dp))
@@ -210,101 +676,6 @@ private fun AuthenticationScreen(
                 ) {
                     Text(if (createAccount) "Already have an account? Sign in" else "New here? Create account")
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ChatScreen(
-    messages: List<Message>,
-    enabled: Boolean,
-    send: (String) -> Unit,
-    stop: () -> Unit,
-    retry: (() -> Unit)? = null,
-    onSignOut: () -> Unit = {},
-    themeMode: ShylyThemeMode = ShylyThemeMode.SYSTEM,
-    onThemeModeSelected: (ShylyThemeMode) -> Unit = {},
-) {
-    var draft by rememberSaveable { mutableStateOf("") }
-    val busy = messages.lastOrNull()?.status == Status.STREAMING
-    val list = rememberLazyListState()
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.scrollToItem(0) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
-        ScreenHeader(themeMode, onThemeModeSelected, signedIn = true, onSignOut = onSignOut)
-        GlassPanel(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Your space", style = MaterialTheme.typography.titleLarge)
-                    Text("A private conversation with SHYLY AI", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Thinking", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            if (!enabled) Text("Chat is available in debug builds only.", style = MaterialTheme.typography.labelLarge)
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                state = list,
-                reverseLayout = true,
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
-            ) {
-                if (messages.isEmpty() && enabled) {
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            ShylyBrandLockup(compact = false)
-                            Spacer(Modifier.height(12.dp))
-                            Text("What would you like to explore?", style = MaterialTheme.typography.titleMedium)
-                            Text("Ask anything to begin.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                items(messages.asReversed()) { message ->
-                    val user = message.role == "user"
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = if (user) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text(if (user) "You" else "Shyly", style = MaterialTheme.typography.labelLarge,
-                                color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary)
-                            if (message.content.isNotEmpty()) Text(message.content, Modifier.padding(top = 4.dp))
-                            if (message.status == Status.STREAMING) Text("Replying…", Modifier.padding(top = 5.dp),
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (message.status == Status.INTERRUPTED) Text(
-                                listOf("Interrupted", message.note).filter { it.isNotBlank() }.joinToString(" · "),
-                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f).testTag("draft"),
-                    enabled = enabled,
-                    label = { Text("Message") },
-                    maxLines = 4,
-                    shape = MaterialTheme.shapes.medium,
-                )
-                if (!busy && enabled && draft.isBlank() && messages.lastOrNull()?.status == Status.INTERRUPTED && retry != null) {
-                    TextButton(onClick = retry) { Text("Retry") }
-                }
-                if (busy) Button(onClick = stop, shape = MaterialTheme.shapes.medium) { Text("Stop") }
-                else Button(
-                    enabled = enabled && draft.isNotBlank(),
-                    onClick = { send(draft); draft = "" },
-                    shape = MaterialTheme.shapes.medium,
-                ) { Text("Send") }
             }
         }
     }
