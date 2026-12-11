@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
@@ -34,7 +35,7 @@ internal fun shouldUseDarkTheme(mode: ShylyThemeMode, systemIsDark: Boolean): Bo
     ShylyThemeMode.DARK -> true
 }
 
-private val Context.shylyPreferencesDataStore by preferencesDataStore(name = "shyly_preferences")
+internal val Context.shylyPreferencesDataStore by preferencesDataStore(name = "shyly_preferences")
 
 class ThemePreferencesRepository(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.shylyPreferencesDataStore)
@@ -64,4 +65,50 @@ class ThemeViewModel(app: Application) : AndroidViewModel(app) {
     fun setThemeMode(mode: ShylyThemeMode) {
         viewModelScope.launch { repository.setThemeMode(mode) }
     }
+}
+
+
+data class VoicePreferences(
+    val languageTag: String = "",
+    val speechRate: Float = 1f,
+    val voiceName: String = "",
+)
+
+class VoicePreferencesRepository(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.shylyPreferencesDataStore)
+
+    private val languageKey = stringPreferencesKey("voice_language_tag")
+    private val speechRateKey = floatPreferencesKey("voice_speech_rate")
+    private val voiceNameKey = stringPreferencesKey("voice_name")
+
+    val preferences = dataStore.data
+        .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
+        .map { values ->
+            VoicePreferences(
+                languageTag = values[languageKey].orEmpty(),
+                speechRate = values[speechRateKey]?.coerceIn(0.6f, 1.6f) ?: 1f,
+                voiceName = values[voiceNameKey].orEmpty(),
+            )
+        }
+
+    suspend fun setLanguage(tag: String) {
+        dataStore.edit { it[languageKey] = tag }
+    }
+
+    suspend fun setSpeechRate(rate: Float) {
+        dataStore.edit { it[speechRateKey] = rate.coerceIn(0.6f, 1.6f) }
+    }
+
+    suspend fun setVoice(name: String) {
+        dataStore.edit { it[voiceNameKey] = name }
+    }
+}
+
+class VoicePreferencesViewModel(app: Application) : AndroidViewModel(app) {
+    private val repository = VoicePreferencesRepository(app)
+    val preferences = repository.preferences.stateIn(viewModelScope, SharingStarted.Eagerly, VoicePreferences())
+
+    fun setLanguage(tag: String) { viewModelScope.launch { repository.setLanguage(tag) } }
+    fun setSpeechRate(rate: Float) { viewModelScope.launch { repository.setSpeechRate(rate) } }
+    fun setVoice(name: String) { viewModelScope.launch { repository.setVoice(name) } }
 }

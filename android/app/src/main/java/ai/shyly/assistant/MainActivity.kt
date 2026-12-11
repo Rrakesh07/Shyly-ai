@@ -1,9 +1,13 @@
 package ai.shyly.assistant
 
 import android.os.Bundle
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -36,10 +40,21 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import ai.shyly.assistant.data.chat.ConversationEntity
 import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.ThemeViewModel
+import ai.shyly.assistant.data.preferences.VoicePreferences
+import ai.shyly.assistant.data.preferences.VoicePreferencesViewModel
+import ai.shyly.assistant.voice.AndroidSpeechRecognitionEngine
+import ai.shyly.assistant.voice.AndroidTextToSpeechEngine
+import ai.shyly.assistant.voice.VoiceAssistantController
+import ai.shyly.assistant.voice.VoiceChoice
+import ai.shyly.assistant.voice.VoiceSettings
+import ai.shyly.assistant.voice.VoiceState
 import ai.shyly.assistant.ui.brand.ShylyBrandLockup
 import ai.shyly.assistant.ui.components.GlassPanel
 import ai.shyly.assistant.ui.components.ShylyBackdrop
@@ -49,14 +64,21 @@ import ai.shyly.assistant.ui.settings.AppearanceDialog
 import ai.shyly.assistant.ui.theme.ShylyTheme
 
 class MainActivity : ComponentActivity() {
+    private lateinit var voiceController: VoiceAssistantController
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[ChatModel::class.java]
         val themeModel = ViewModelProvider(this)[ThemeViewModel::class.java]
+        val voicePreferencesModel = ViewModelProvider(this)[VoicePreferencesViewModel::class.java]
+        voiceController = VoiceAssistantController(
+            AndroidSpeechRecognitionEngine(this), AndroidTextToSpeechEngine(this), model::send,
+        )
+        voiceController.initialize()
         setContent {
             val themeMode by themeModel.themeMode.collectAsState()
+            val voicePreferences by voicePreferencesModel.preferences.collectAsState()
             ShylyTheme(themeMode) {
                 ShylyBackdrop {
                     when (destinationFor(
@@ -74,12 +96,23 @@ class MainActivity : ComponentActivity() {
                             model = model,
                             themeMode = themeMode,
                             onThemeModeSelected = themeModel::setThemeMode,
+                            voiceController = voiceController,
+                            voicePreferences = voicePreferences,
+                            onVoicePreferencesChanged = { preferences ->
+                                voicePreferencesModel.setLanguage(preferences.languageTag)
+                                voicePreferencesModel.setSpeechRate(preferences.speechRate)
+                                voicePreferencesModel.setVoice(preferences.voiceName)
+                            },
                         )
                     }
                 }
             }
         }
     }
+
+    override fun onResume() { super.onResume(); if (::voiceController.isInitialized) voiceController.onHostResumed() }
+    override fun onPause() { if (::voiceController.isInitialized) voiceController.onHostPaused(); super.onPause() }
+    override fun onDestroy() { if (::voiceController.isInitialized) voiceController.release(); super.onDestroy() }
 }
 
 @Composable
@@ -109,11 +142,20 @@ private fun AssistantApp(
     model: ChatModel,
     themeMode: ShylyThemeMode,
     onThemeModeSelected: (ShylyThemeMode) -> Unit,
+    voiceController: VoiceAssistantController,
+    voicePreferences: VoicePreferences,
+    onVoicePreferencesChanged: (VoicePreferences) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(AssistantDestination.HOME) }
     var showingConversation by rememberSaveable { mutableStateOf(false) }
+    var voiceOpen by rememberSaveable { mutableStateOf(false) }
+    var homeDraft by rememberSaveable { mutableStateOf("") }
     val saveableStateHolder = rememberSaveableStateHolder()
     val section = destinationFor(configured = true, signedIn = model.signedIn, selected = selected)
+    val lastMessage = model.messages.lastOrNull()
+    LaunchedEffect(lastMessage?.id, lastMessage?.status, lastMessage?.content) {
+        lastMessage?.let { voiceController.onAssistantUpdate(it.status, it.content, it.note) }
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -151,6 +193,11 @@ private fun AssistantApp(
                         messages = model.messages,
                         onSend = { text -> model.send(text); selected = AssistantDestination.CHATS; showingConversation = true },
                         onOpenChats = { selected = AssistantDestination.CHATS },
+                        draft = homeDraft,
+                        onDraftChange = { homeDraft = it },
+                        onVoice = { voiceOpen = true },
+                        voiceState = voiceController.state,
+                        voiceAudioLevel = voiceController.audioLevel,
                     )
                     AssistantDestination.CHATS -> if (showingConversation) {
                         val title = model.conversations.firstOrNull { it.id == model.activeConversationId }?.title ?: "Chat"
@@ -183,12 +230,29 @@ private fun AssistantApp(
                         userEmail = model.userEmail,
                         themeMode = themeMode,
                         onThemeModeSelected = onThemeModeSelected,
+                        voiceController = voiceController,
+                        voicePreferences = voicePreferences,
+                        onVoicePreferencesChanged = onVoicePreferencesChanged,
                         onSignOut = model::signOut,
                     )
                     else -> Unit
                 }
             }
         }
+    }
+    if (voiceOpen) {
+        VoiceInteractionDialog(
+            controller = voiceController,
+            messages = model.messages,
+            preferences = voicePreferences,
+            onDismiss = {
+                if (voiceController.state == VoiceState.PROCESSING) model.stop()
+                voiceController.stopAll()
+                voiceOpen = false
+            },
+            onTranscript = { homeDraft = it },
+            onStopResponse = model::stop,
+        )
     }
 }
 
@@ -211,10 +275,20 @@ private fun AssistantHomeScreen(
     messages: List<Message>,
     onSend: (String) -> Unit,
     onOpenChats: () -> Unit,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onVoice: () -> Unit,
+    voiceState: VoiceState,
+    voiceAudioLevel: Float,
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
     val last = messages.lastOrNull()
-    val orbState = orbStateFor(last?.status, last?.note.orEmpty())
+    val orbState = when (voiceState) {
+        VoiceState.LISTENING -> AssistantOrbState.LISTENING
+        VoiceState.PROCESSING -> AssistantOrbState.THINKING
+        VoiceState.SPEAKING, VoiceState.PAUSED -> AssistantOrbState.SPEAKING
+        VoiceState.ERROR -> AssistantOrbState.ERROR
+        VoiceState.IDLE -> orbStateFor(last?.status, last?.note.orEmpty())
+    }
     val displayName = userEmail.substringBefore('@').substringBefore('.').ifBlank { "there" }
         .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     Column(Modifier.fillMaxSize()) {
@@ -229,7 +303,7 @@ private fun AssistantHomeScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(displayName, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(10.dp))
-            AssistantOrb(orbState, Modifier.size(184.dp))
+            AssistantOrb(orbState, Modifier.size(184.dp), if (voiceState == VoiceState.LISTENING || voiceState == VoiceState.SPEAKING) voiceAudioLevel else 0f)
             Text(orbState.label(), style = MaterialTheme.typography.labelLarge, color = orbState.tint())
             if (orbState == AssistantOrbState.ERROR && last?.note?.isNotBlank() == true) {
                 Text(last.note, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
@@ -240,7 +314,7 @@ private fun AssistantHomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = onDraftChange,
                         modifier = Modifier.weight(1f).testTag("home-draft"),
                         placeholder = { Text("Ask SHYLY anything…") },
                         maxLines = 3,
@@ -248,22 +322,22 @@ private fun AssistantHomeScreen(
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
                             val prompt = draft.trim()
-                            if (prompt.isNotEmpty()) { onSend(prompt); draft = "" }
+                            if (prompt.isNotEmpty()) { onSend(prompt); onDraftChange("") }
                         }),
                     )
                     Button(
                         enabled = draft.isNotBlank() && orbState != AssistantOrbState.THINKING,
-                        onClick = { val prompt = draft.trim(); if (prompt.isNotEmpty()) { onSend(prompt); draft = "" } },
+                        onClick = { val prompt = draft.trim(); if (prompt.isNotEmpty()) { onSend(prompt); onDraftChange("") } },
                         modifier = Modifier.sizeIn(minWidth = 52.dp, minHeight = 52.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) { Text("Send") }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
-                    IconButton(onClick = {}, enabled = false, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onVoice, enabled = orbState != AssistantOrbState.THINKING, modifier = Modifier.size(40.dp)) {
                         AssistantGlyph(AssistantDestination.HOME, selected = false, microphone = true)
                     }
-                    Text("Voice input arrives in Stage 5", style = MaterialTheme.typography.labelSmall,
+                    Text(if (voiceState == VoiceState.LISTENING) "Listening…" else "Talk to SHYLY AI", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -373,13 +447,200 @@ private fun ExploreScreen(enabled: Boolean, onTryPrompt: (String) -> Unit) {
 }
 
 @Composable
+private fun VoiceInteractionDialog(
+    controller: VoiceAssistantController,
+    messages: List<Message>,
+    preferences: VoicePreferences,
+    onDismiss: () -> Unit,
+    onTranscript: (String) -> Unit,
+    onStopResponse: () -> Unit,
+) {
+    val context = LocalContext.current
+    var permissionGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionGranted = granted
+        if (granted) controller.startListening(preferences.languageTag) else controller.microphonePermissionDenied()
+    }
+    LaunchedEffect(Unit) {
+        permissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (permissionGranted) controller.startListening(preferences.languageTag)
+        else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    LaunchedEffect(preferences) {
+        controller.updateSettings(VoiceSettings(preferences.languageTag, preferences.speechRate, preferences.voiceName))
+    }
+    LaunchedEffect(controller.recognizedText) {
+        if (controller.recognizedText.isNotBlank()) onTranscript(controller.recognizedText)
+    }
+    val lastAssistant = messages.lastOrNull { it.role == "assistant" }
+    Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        GlassPanel(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp), contentPadding = PaddingValues(0.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ShylyBrandLockup(compact = true)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+                Spacer(Modifier.weight(0.3f))
+                val orbState = when (controller.state) {
+                    VoiceState.IDLE -> AssistantOrbState.IDLE
+                    VoiceState.LISTENING -> AssistantOrbState.LISTENING
+                    VoiceState.PROCESSING -> AssistantOrbState.THINKING
+                    VoiceState.SPEAKING, VoiceState.PAUSED -> AssistantOrbState.SPEAKING
+                    VoiceState.ERROR -> AssistantOrbState.ERROR
+                }
+                AssistantOrb(orbState, Modifier.size(190.dp), controller.audioLevel)
+                Text(when (controller.state) {
+                    VoiceState.IDLE -> "Ready to listen"
+                    VoiceState.LISTENING -> "Listening to you"
+                    VoiceState.PROCESSING -> "Thinking through your question"
+                    VoiceState.SPEAKING -> "Speaking"
+                    VoiceState.PAUSED -> "Speech paused"
+                    VoiceState.ERROR -> "Voice session needs attention"
+                }, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
+                if (controller.errorMessage.isNotBlank()) {
+                    Text(controller.errorMessage, Modifier.fillMaxWidth().padding(top = 8.dp), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    if (controller.partialTranscript.isNotBlank() || controller.recognizedText.isNotBlank()) {
+                        GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                            Text("YOU", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(controller.partialTranscript.ifBlank { controller.recognizedText }, Modifier.padding(top = 5.dp))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    if (controller.responseText.isNotBlank()) {
+                        GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                            Text("SHYLY AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                            MarkdownContent(controller.responseText, Modifier.padding(top = 5.dp))
+                        }
+                    } else if (lastAssistant?.content?.isNotBlank() == true && controller.state == VoiceState.PROCESSING) {
+                        GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                            Text("SHYLY AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                            MarkdownContent(lastAssistant.content, Modifier.padding(top = 5.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                when (controller.state) {
+                    VoiceState.IDLE -> {
+                        if (controller.responseText.isNotBlank()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = controller::playResponse, modifier = Modifier.weight(1f)) { Text("Play response") }
+                                Button(onClick = {
+                                    permissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (permissionGranted) controller.startListening(preferences.languageTag)
+                                    else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }, modifier = Modifier.weight(1f)) { Text("Speak again") }
+                            }
+                        } else Button(
+                            onClick = {
+                                permissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                if (permissionGranted) controller.startListening(preferences.languageTag)
+                                else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                        ) { Text("Start speaking") }
+                    }
+                    VoiceState.ERROR -> Button(
+                        onClick = {
+                            permissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (permissionGranted) controller.startListening(preferences.languageTag)
+                            else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    ) { Text("Try again") }
+                    VoiceState.LISTENING -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = controller::cancelListening, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                        Button(onClick = controller::stopListening, modifier = Modifier.weight(1f)) { Text("Done") }
+                    }
+                    VoiceState.PROCESSING -> OutlinedButton(onClick = onStopResponse, modifier = Modifier.fillMaxWidth()) { Text("Stop response") }
+                    VoiceState.SPEAKING -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = controller::pauseSpeech, modifier = Modifier.weight(1f)) { Text("Pause") }
+                        Button(onClick = controller::stopSpeech, modifier = Modifier.weight(1f)) { Text("Stop") }
+                    }
+                    VoiceState.PAUSED -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = controller::resumeSpeech, modifier = Modifier.weight(1f)) { Text("Resume") }
+                        OutlinedButton(onClick = controller::stopSpeech, modifier = Modifier.weight(1f)) { Text("Stop") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Voice interaction runs only while this screen is active.", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun VoiceSettingsDialog(
+    controller: VoiceAssistantController,
+    preferences: VoicePreferences,
+    onChanged: (VoicePreferences) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var languageExpanded by remember { mutableStateOf(false) }
+    var voiceExpanded by remember { mutableStateOf(false) }
+    val languages = (listOf("" to "Device default") + controller.supportedLanguages.map { it to it }).distinctBy { it.first }
+    val voices = controller.availableVoices
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Voice preferences") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                ExposedDropdownMenuBox(expanded = languageExpanded, onExpandedChange = { languageExpanded = it }) {
+                    OutlinedTextField(
+                        value = languages.firstOrNull { it.first == preferences.languageTag }?.second ?: preferences.languageTag.ifBlank { "Device default" },
+                        onValueChange = {}, readOnly = true, label = { Text("Speech language") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(languageExpanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    )
+                    ExposedDropdownMenu(expanded = languageExpanded, onDismissRequest = { languageExpanded = false }) {
+                        languages.forEach { (tag, label) -> DropdownMenuItem(text = { Text(label) }, onClick = {
+                            onChanged(preferences.copy(languageTag = tag)); languageExpanded = false
+                        }) }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Speech rate · ${"%.1f".format(preferences.speechRate)}×")
+                Slider(value = preferences.speechRate, onValueChange = { onChanged(preferences.copy(speechRate = it)) }, valueRange = 0.6f..1.6f)
+                if (voices.isNotEmpty()) {
+                    ExposedDropdownMenuBox(expanded = voiceExpanded, onExpandedChange = { voiceExpanded = it }) {
+                        OutlinedTextField(
+                            value = voices.firstOrNull { it.name == preferences.voiceName }?.label ?: "System voice",
+                            onValueChange = {}, readOnly = true, label = { Text("Text-to-speech voice") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(voiceExpanded) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                        )
+                        ExposedDropdownMenu(expanded = voiceExpanded, onDismissRequest = { voiceExpanded = false }) {
+                            DropdownMenuItem(text = { Text("System voice") }, onClick = { onChanged(preferences.copy(voiceName = "")); voiceExpanded = false })
+                            voices.forEach { voice -> DropdownMenuItem(text = { Text(voice.label, maxLines = 1) }, onClick = {
+                                onChanged(preferences.copy(voiceName = voice.name)); voiceExpanded = false
+                            }) }
+                        }
+                    }
+                } else Text("Voice choices are provided by the device's speech engine.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+@Composable
 private fun ProfileScreen(
     userEmail: String,
     themeMode: ShylyThemeMode,
     onThemeModeSelected: (ShylyThemeMode) -> Unit,
+    voiceController: VoiceAssistantController,
+    voicePreferences: VoicePreferences,
+    onVoicePreferencesChanged: (VoicePreferences) -> Unit,
     onSignOut: () -> Unit,
 ) {
     var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("Profile", "Your account")
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp)) {
@@ -395,6 +656,12 @@ private fun ProfileScreen(
             }
             Spacer(Modifier.height(14.dp))
             GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                Text("Voice", style = MaterialTheme.typography.titleMedium)
+                Text("${voicePreferences.speechRate}× speech rate", Modifier.padding(top = 3.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { showVoiceSettings = true }, modifier = Modifier.align(Alignment.End)) { Text("Voice preferences") }
+            }
+            Spacer(Modifier.height(14.dp))
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                 ShylyBrandLockup(compact = true)
                 Text("Your personal AI assistant", Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -403,13 +670,14 @@ private fun ProfileScreen(
         }
     }
     if (showAppearance) AppearanceDialog(themeMode, onThemeModeSelected) { showAppearance = false }
+    if (showVoiceSettings) VoiceSettingsDialog(voiceController, voicePreferences, onVoicePreferencesChanged) { showVoiceSettings = false }
 }
 
 @Composable
-private fun AssistantOrb(state: AssistantOrbState, modifier: Modifier = Modifier) {
+private fun AssistantOrb(state: AssistantOrbState, modifier: Modifier = Modifier, audioLevel: Float = 0f) {
     val transition = rememberInfiniteTransition(label = "assistant orb")
     val duration = if (state == AssistantOrbState.THINKING || state == AssistantOrbState.LISTENING) 1500 else 3200
-    val pulse by transition.animateFloat(
+    val ambientPulse by transition.animateFloat(
         initialValue = 0.97f,
         targetValue = when (state) {
             AssistantOrbState.IDLE -> 1.025f
@@ -424,6 +692,9 @@ private fun AssistantOrb(state: AssistantOrbState, modifier: Modifier = Modifier
         ),
         label = "orb pulse",
     )
+    val pulse = if ((state == AssistantOrbState.LISTENING || state == AssistantOrbState.SPEAKING) && audioLevel > 0f) {
+        1f + audioLevel.coerceIn(0f, 1f) * 0.11f
+    } else ambientPulse
     val rotation by transition.animateFloat(
         initialValue = 0f,
         targetValue = if (state == AssistantOrbState.THINKING) 360f else 0f,
@@ -452,7 +723,8 @@ private fun AssistantOrb(state: AssistantOrbState, modifier: Modifier = Modifier
             drawCircle(color = secondary.copy(alpha = ringAlpha), radius = radius * 1.25f, center = center,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.minDimension * 0.012f))
             if (state == AssistantOrbState.LISTENING || state == AssistantOrbState.SPEAKING) {
-                val heights = listOf(0.12f, 0.22f, 0.34f, 0.22f, 0.12f)
+                val centerHeight = if (audioLevel > 0f) 0.08f + audioLevel * 0.32f else 0.08f
+                val heights = listOf(centerHeight * 0.58f, centerHeight * 0.82f, centerHeight, centerHeight * 0.82f, centerHeight * 0.58f)
                 heights.forEachIndexed { index, height ->
                     val x = center.x + (index - 2) * size.minDimension * 0.064f
                     drawLine(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
