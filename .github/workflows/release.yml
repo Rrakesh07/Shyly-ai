@@ -83,21 +83,16 @@ jobs:
           echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'" \
             || { echo "FAIL: package is not ai.shyly.assistant"; exit 1; }
 
-          # 2. minSdk 26 — aapt2 dump badging may omit sdkVersion for this APK,
-          #    so fall back to the typed minSdkVersion attribute in the APK manifest.
+          # 2. Read minSdk directly from the APK manifest with Android's APK Analyzer.
           echo "== minSdk check =="
-          # The integer attribute is printed in hex, e.g. (type 0x10)0x1a.
-          MIN_SDK=$(echo "$BADGING" | sed -n "s/^sdkVersion:'\([0-9][0-9]*\)'.*/\1/p" | head -1)
-          if [ -z "$MIN_SDK" ]; then
-            MIN_SDK_HEX=$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml \
-              | sed -n 's/.*minSdkVersion[^)]*)=(type 0x10)0x\([0-9a-fA-F]*\).*/\1/p' \
-              | head -1)
-            test -n "$MIN_SDK_HEX" || { echo "FAIL: could not read minSdkVersion from APK manifest"; exit 1; }
-            MIN_SDK=$((16#$MIN_SDK_HEX))
-            echo "APK minSdk: $MIN_SDK (from manifest, raw 0x$MIN_SDK_HEX)"
-          else
-            echo "APK minSdk: $MIN_SDK (from badging)"
+          APKANALYZER=$(command -v apkanalyzer || true)
+          if [ -z "$APKANALYZER" ]; then
+            APKANALYZER=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print -quit 2>/dev/null || true)
           fi
+          test -x "$APKANALYZER" || { echo "FAIL: apkanalyzer not found in PATH or Android command-line tools"; exit 1; }
+          echo "Using APK Analyzer: $APKANALYZER"
+          MIN_SDK=$("$APKANALYZER" manifest min-sdk "$APK")
+          echo "APK manifest minSdk: $MIN_SDK"
           test "$MIN_SDK" = "26" || { echo "FAIL: minSdk is $MIN_SDK, expected 26"; exit 1; }
 
           # 3. targetSdk 35
