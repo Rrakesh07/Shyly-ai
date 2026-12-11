@@ -49,6 +49,11 @@ import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.ThemeViewModel
 import ai.shyly.assistant.data.preferences.VoicePreferences
 import ai.shyly.assistant.data.preferences.VoicePreferencesViewModel
+import ai.shyly.assistant.data.personalization.AssistantPersonalization
+import ai.shyly.assistant.data.personalization.LearningLevel
+import ai.shyly.assistant.data.personalization.ResponseStyle
+import ai.shyly.assistant.ui.explore.ExploreFeature
+import ai.shyly.assistant.ui.explore.ExplorePromptBuilder
 import ai.shyly.assistant.voice.AndroidSpeechRecognitionEngine
 import ai.shyly.assistant.voice.AndroidTextToSpeechEngine
 import ai.shyly.assistant.voice.VoiceAssistantController
@@ -224,7 +229,12 @@ private fun AssistantApp(
                     }
                     AssistantDestination.EXPLORE -> ExploreScreen(
                         enabled = model.messages.lastOrNull()?.status != Status.STREAMING,
-                        onTryPrompt = { prompt -> model.send(prompt); selected = AssistantDestination.CHATS; showingConversation = true },
+                        onSubmitPrompt = { prompt ->
+                            model.createConversation()
+                            model.send(prompt)
+                            selected = AssistantDestination.CHATS
+                            showingConversation = true
+                        },
                     )
                     AssistantDestination.PROFILE -> ProfileScreen(
                         userEmail = model.userEmail,
@@ -233,6 +243,9 @@ private fun AssistantApp(
                         voiceController = voiceController,
                         voicePreferences = voicePreferences,
                         onVoicePreferencesChanged = onVoicePreferencesChanged,
+                        personalization = model.assistantPersonalization,
+                        onPersonalizationChanged = model::updateAssistantPersonalization,
+                        onClearPersonalization = model::clearAssistantPersonalization,
                         onSignOut = model::signOut,
                     )
                     else -> Unit
@@ -410,37 +423,122 @@ private fun SuggestionRow(text: String, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ExploreScreen(enabled: Boolean, onTryPrompt: (String) -> Unit) {
-    val ideas = listOf(
-        "Writing" to "Help me make this message clear and warm: ",
-        "Learning" to "Explain this topic in simple steps: ",
-        "Planning" to "Help me create a practical plan for ",
-        "Ideas" to "Give me a few thoughtful ideas for ",
-        "Coding" to "Help me understand or improve this code: ",
-        "Summarizing" to "Summarize the key points of this text: ",
+private fun ExploreScreen(enabled: Boolean, onSubmitPrompt: (String) -> Unit) {
+    var selected by rememberSaveable { mutableStateOf<ExploreFeature?>(null) }
+    var input by rememberSaveable { mutableStateOf("") }
+    var option by rememberSaveable { mutableStateOf("") }
+    var targetLanguage by rememberSaveable { mutableStateOf("") }
+    val features = listOf(
+        ExploreFeature.CODING to "Kotlin · Java · Python · JavaScript · C++ · HTML/CSS",
+        ExploreFeature.WRITING to "Drafts · rewrites · grammar · professional writing",
+        ExploreFeature.LEARNING to "Lessons · examples · tutorials · practice",
+        ExploreFeature.SUMMARIZER to "Extract key points while preserving caveats",
+        ExploreFeature.TRANSLATOR to "Translate into the language you choose",
+        ExploreFeature.GENERAL to "A flexible conversation with SHYLY AI",
     )
     Column(Modifier.fillMaxSize()) {
-        ScreenTitle("Explore", "Ways to get started")
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp)) {
-            Text("A few useful starting points", style = MaterialTheme.typography.headlineSmall)
-            Text("Each prompt opens a real conversation with SHYLY AI.", Modifier.padding(top = 4.dp, bottom = 18.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ideas.forEach { (title, prompt) ->
-                Surface(
-                    onClick = { onTryPrompt(prompt) },
-                    enabled = enabled,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp,
-                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)))),
-                ) {
-                    Column(Modifier.padding(18.dp)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(prompt, Modifier.padding(top = 5.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Start with this prompt  →", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.labelLarge)
+        ScreenTitle("Explore", "Tools for real tasks")
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+            if (selected == null) {
+                Text("Choose a way to work", style = MaterialTheme.typography.headlineSmall)
+                Text("Each tool prepares a focused request and sends it to your SHYLY AI conversation.",
+                    Modifier.padding(top = 5.dp, bottom = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                features.forEachIndexed { index, (feature, detail) ->
+                    Surface(
+                        onClick = {
+                            selected = feature
+                            input = ""
+                            targetLanguage = ""
+                            option = when (feature) {
+                                ExploreFeature.CODING -> ExplorePromptBuilder.codingLanguages.first()
+                                ExploreFeature.WRITING -> ExplorePromptBuilder.writingTasks.first()
+                                ExploreFeature.LEARNING -> ExplorePromptBuilder.learningModes.first()
+                                else -> ""
+                            }
+                        },
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, Brush.linearGradient(listOf(
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.34f),
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.34f),
+                        ))),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)) {
+                                Text("%02d".format(index + 1), Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                            Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
+                                Text(feature.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(detail, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.tertiary)
+                        }
                     }
                 }
+            } else {
+                val feature = selected!!
+                TextButton(onClick = { selected = null; input = "" }) { Text("‹  All tools") }
+                GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                    Text(feature.title, style = MaterialTheme.typography.headlineSmall)
+                    Text(feature.description, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when (feature) {
+                        ExploreFeature.CODING -> FeatureChoice("Programming language", option, ExplorePromptBuilder.codingLanguages) { option = it }
+                        ExploreFeature.WRITING -> FeatureChoice("Writing task", option, ExplorePromptBuilder.writingTasks) { option = it }
+                        ExploreFeature.LEARNING -> FeatureChoice("Learning mode", option, ExplorePromptBuilder.learningModes) { option = it }
+                        else -> Unit
+                    }
+                    if (feature == ExploreFeature.TRANSLATOR) {
+                        OutlinedTextField(
+                            value = targetLanguage,
+                            onValueChange = { targetLanguage = it.take(48) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                            label = { Text("Translate into") },
+                            placeholder = { Text("For example, Spanish or Japanese") },
+                            singleLine = true,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it.take(12000) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 140.dp),
+                        label = { Text(feature.inputLabel) },
+                        placeholder = { Text(if (feature == ExploreFeature.SUMMARIZER || feature == ExploreFeature.TRANSLATOR) "Paste or type your source text" else "Add your request, context or source material") },
+                        minLines = 5,
+                        maxLines = 12,
+                    )
+                    Button(
+                        onClick = {
+                            val prompt = ExplorePromptBuilder.build(feature, input, option, targetLanguage)
+                            if (prompt.isNotBlank()) onSubmitPrompt(prompt)
+                        },
+                        enabled = enabled && input.isNotBlank() && (feature != ExploreFeature.TRANSLATOR || targetLanguage.isNotBlank()),
+                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 52.dp),
+                    ) { Text("Start ${feature.title}") }
+                    Text("This sends your text to the configured SHYLY AI service.", Modifier.padding(top = 10.dp),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureChoice(title: String, selected: String, choices: List<String>, onSelected: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selected.ifBlank { choices.firstOrNull().orEmpty() }, Modifier.weight(1f))
+                Text("⌄")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { choice -> DropdownMenuItem(text = { Text(choice) }, onClick = { onSelected(choice); expanded = false }) }
             }
         }
     }
@@ -637,10 +735,14 @@ private fun ProfileScreen(
     voiceController: VoiceAssistantController,
     voicePreferences: VoicePreferences,
     onVoicePreferencesChanged: (VoicePreferences) -> Unit,
+    personalization: AssistantPersonalization,
+    onPersonalizationChanged: (AssistantPersonalization) -> Unit,
+    onClearPersonalization: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     var showAppearance by rememberSaveable { mutableStateOf(false) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
+    var showPersonalization by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("Profile", "Your account")
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp)) {
@@ -662,6 +764,13 @@ private fun ProfileScreen(
             }
             Spacer(Modifier.height(14.dp))
             GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                Text("Assistant personalization", style = MaterialTheme.typography.titleMedium)
+                Text(if (personalization.enabled) "Your selected response preferences are active." else "Off · SHYLY AI does not apply saved preferences.",
+                    Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { showPersonalization = true }, modifier = Modifier.align(Alignment.End)) { Text("View or edit") }
+            }
+            Spacer(Modifier.height(14.dp))
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                 ShylyBrandLockup(compact = true)
                 Text("Your personal AI assistant", Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -671,6 +780,72 @@ private fun ProfileScreen(
     }
     if (showAppearance) AppearanceDialog(themeMode, onThemeModeSelected) { showAppearance = false }
     if (showVoiceSettings) VoiceSettingsDialog(voiceController, voicePreferences, onVoicePreferencesChanged) { showVoiceSettings = false }
+    if (showPersonalization) PersonalizationDialog(
+        personalization,
+        onSave = { onPersonalizationChanged(it); showPersonalization = false },
+        onClear = { onClearPersonalization(); showPersonalization = false },
+        onDismiss = { showPersonalization = false },
+    )
+}
+
+@Composable
+private fun PersonalizationDialog(
+    current: AssistantPersonalization,
+    onSave: (AssistantPersonalization) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(current) { mutableStateOf(current) }
+    var confirmClear by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Your assistant preferences") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                Text("Choose what SHYLY AI may remember on this device. Preferences are stored separately for this Firebase account and are off until you opt in.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Use these preferences", style = MaterialTheme.typography.titleSmall)
+                        Text("Include them with future AI requests", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })
+                }
+                OutlinedTextField(
+                    value = draft.preferredName,
+                    onValueChange = { draft = draft.copy(preferredName = it.take(64)) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Name to use (optional)") },
+                    singleLine = true,
+                )
+                FeatureChoice("Response detail", draft.responseStyle.label, ResponseStyle.entries.map { it.label }) { label ->
+                    draft = draft.copy(responseStyle = ResponseStyle.entries.first { it.label == label })
+                }
+                FeatureChoice("Learning level", draft.learningLevel.label, LearningLevel.entries.map { it.label }) { label ->
+                    draft = draft.copy(learningLevel = LearningLevel.entries.first { it.label == label })
+                }
+                if (draft.enabled) {
+                    GlassPanel(Modifier.fillMaxWidth().padding(top = 12.dp), contentPadding = PaddingValues(12.dp)) {
+                        Text("Included with requests", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(draft.requestGuidance(), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Do not store passwords or sensitive personal details here. These settings only guide response style; they do not create a private fact memory.",
+                    Modifier.padding(top = 12.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { confirmClear = true }, modifier = Modifier.align(Alignment.End)) { Text("Delete saved preferences") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(draft.sanitized()) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Delete saved preferences?") },
+        text = { Text("This clears the personalization settings saved for this account on this device. Chat history is unchanged.") },
+        confirmButton = { TextButton(onClick = onClear) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Keep") } },
+    )
 }
 
 @Composable

@@ -92,6 +92,56 @@ internal fun inlineMarkdown(source: String): AnnotatedString {
     return result
 }
 
+internal fun syntaxHighlightedCode(
+    language: String,
+    code: String,
+    keywordColor: Color,
+    stringColor: Color,
+    commentColor: Color,
+    numberColor: Color,
+    tagColor: Color,
+): AnnotatedString {
+    val lang = language.lowercase()
+    val html = lang.contains("html") || lang.contains("xml")
+    val keywords = when {
+        lang.contains("python") -> "and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield"
+        lang.contains("kotlin") -> "as|break|by|class|companion|const|constructor|continue|data|do|else|enum|false|for|fun|if|import|in|interface|is|lateinit|object|open|override|package|private|protected|public|return|sealed|suspend|this|throw|true|try|val|var|when|while"
+        lang.contains("java") -> "abstract|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|final|finally|float|for|if|implements|import|instanceof|int|interface|long|new|null|package|private|protected|public|return|short|static|super|switch|this|throw|throws|try|void|volatile|while|true|false"
+        lang.contains("javascript") || lang == "js" || lang == "jsx" || lang == "typescript" -> "async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|false|finally|for|from|function|if|import|in|instanceof|let|new|null|of|return|static|super|switch|this|throw|true|try|typeof|var|void|while|yield"
+        lang.contains("c++") || lang == "cpp" || lang == "c" -> "auto|bool|break|case|catch|char|class|const|continue|default|delete|do|double|else|enum|false|float|for|if|int|long|namespace|new|nullptr|private|protected|public|return|short|signed|sizeof|static|std|struct|switch|template|this|throw|true|try|typedef|typename|unsigned|using|virtual|void|while"
+        else -> ""
+    }
+    val tokenRegex = buildString {
+        append("(?<comment><!--[\\s\\S]*?-->|//[^\\n]*|/\\*[\\s\\S]*?\\*/")
+        if (lang.contains("python") || lang.contains("shell") || lang.contains("yaml")) append("|#[^\\n]*")
+        append(")|(?<string>\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'")
+        if (lang.contains("javascript") || lang == "js" || lang == "jsx" || lang.contains("typescript")) append("|`(?:\\\\.|[^`\\\\])*`")
+        if (html) append(")|(?<tag></?[A-Za-z][^>]*>)") else append(")")
+        append("|(?<number>\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?)\\b)")
+        if (keywords.isNotEmpty()) append("|(?<keyword>\\b(?:$keywords)\\b)")
+    }
+    val tokens = Regex(tokenRegex)
+    return androidx.compose.ui.text.buildAnnotatedString {
+        var cursor = 0
+        tokens.findAll(code).forEach { match ->
+            append(code.substring(cursor, match.range.first))
+            val raw = match.value
+            val color = when {
+                match.groups["comment"] != null -> commentColor
+                match.groups["string"] != null -> stringColor
+                html && match.groups["tag"] != null -> tagColor
+                match.groups["number"] != null -> numberColor
+                else -> keywordColor
+            }
+            pushStyle(SpanStyle(color = color))
+            append(raw)
+            pop()
+            cursor = match.range.last + 1
+        }
+        append(code.substring(cursor))
+    }
+}
+
 // Kept as a stable brand accent for the pure markdown parser.
 private val MaterialThemeColorLink = Color(0xFF5475FF)
 
@@ -155,7 +205,15 @@ private fun CodeBlock(language: String, code: String, key: Int) {
                 }
             }
             Text(
-                text = code,
+                text = syntaxHighlightedCode(
+                    language = language,
+                    code = code,
+                    keywordColor = MaterialTheme.colorScheme.primary,
+                    stringColor = MaterialTheme.colorScheme.tertiary,
+                    commentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    numberColor = MaterialTheme.colorScheme.secondary,
+                    tagColor = MaterialTheme.colorScheme.primary,
+                ),
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 13.dp),
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,

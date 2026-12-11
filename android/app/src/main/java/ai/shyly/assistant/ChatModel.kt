@@ -15,9 +15,11 @@ import ai.shyly.assistant.data.chat.ConversationRepository
 import ai.shyly.assistant.data.chat.LegacyHistoryMigrator
 import ai.shyly.assistant.data.chat.MigrationResult
 import ai.shyly.assistant.data.chat.conversationTitle
+import ai.shyly.assistant.data.personalization.AssistantPersonalization
+import ai.shyly.assistant.data.personalization.accountPreferencesName
+import ai.shyly.assistant.data.personalization.accountStorageSlot
 import java.io.IOException
 import java.net.Proxy
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     var conversations by mutableStateOf(emptyList<ConversationEntity>()); private set
     var activeConversationId by mutableStateOf<String?>(null); private set
     var messages by mutableStateOf(emptyList<Message>()); private set
+    var assistantPersonalization by mutableStateOf(AssistantPersonalization()); private set
     private var loginCall: Call? = null
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
@@ -75,9 +78,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     signingIn = false
                     loginError = error ?: "Authentication failed. Please try again."
                 } else {
-                    val slot = MessageDigest.getInstance("SHA-256")
-                        .digest(session.localId.toByteArray()).joinToString("") { "%02x".format(it) }
-                    val accountPrefs = getApplication<Application>().getSharedPreferences("chat_$slot", 0)
+                    val slot = accountStorageSlot(session.localId)
+                    val accountPrefs = getApplication<Application>().getSharedPreferences(accountPreferencesName(session.localId), 0)
                     loadAccount(slot, accountPrefs, email.trim(), session.idToken)
                 }
             }
@@ -96,6 +98,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             }
             accountId = id
             prefs = accountPreferences
+            assistantPersonalization = AssistantPersonalization.decode(accountPreferences.getString(PERSONALIZATION_KEY, null))
             token = idToken
             userEmail = email
             activeConversationId = loaded.active.id
@@ -254,6 +257,20 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         loginCall?.cancel(); loginCall = null; signingIn = false
         stop(); token = ""; userEmail = ""; accountId = null; activeConversationId = null
         signedIn = false; messages = emptyList(); conversations = emptyList(); storageError = ""
+        assistantPersonalization = AssistantPersonalization()
+    }
+
+    fun updateAssistantPersonalization(value: AssistantPersonalization) {
+        if (!signedIn || accountId == null) return
+        val clean = value.sanitized()
+        assistantPersonalization = clean
+        prefs.edit().putString(PERSONALIZATION_KEY, clean.encode()).apply()
+    }
+
+    fun clearAssistantPersonalization() {
+        if (!signedIn || accountId == null) return
+        prefs.edit().remove(PERSONALIZATION_KEY).apply()
+        assistantPersonalization = AssistantPersonalization()
     }
 
     fun send(text: String) {
@@ -280,7 +297,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         launchPersistence(snapshot, conversationId, refreshConversations = true) {
             repository.beginTurn(owner, conversationId, history, assistant, removeMessageId)
         }
-        val body = Transcript.request(history).toRequestBody("application/json; charset=utf-8".toMediaType())
+        val body = Transcript.request(history, assistantPersonalization.requestGuidance())
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
         val call = client.newCall(Request.Builder().url(BuildConfig.CHAT_URL).post(body)
             .header("Authorization", "Bearer $token").header("Accept", "application/x-ndjson").build())
         active = call
@@ -391,6 +409,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val ACTIVE_CONVERSATION_KEY = "active_conversation_id"
+        const val PERSONALIZATION_KEY = "assistant_personalization_v1"
         fun recoveryKey(conversationId: String) = "room_recovery_$conversationId"
     }
 }

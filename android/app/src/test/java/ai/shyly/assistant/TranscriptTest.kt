@@ -38,4 +38,34 @@ class TranscriptTest {
         assertEquals("offline", error.message)
         assertThrows(IOException::class.java) { readStream(Buffer()) {} }
     }
+
+    @Test fun boundedContextKeepsOpeningTopicAndRecentTurnsAndAppliesOnlyOptedInGuidance() {
+        val history = buildList {
+            add(Message("user", "Help me learn Kotlin coroutines"))
+            add(Message("assistant", "A coroutine is a lightweight task."))
+            repeat(35) { index ->
+                add(Message("user", "Follow-up question $index"))
+                add(Message("assistant", "Answer $index"))
+            }
+            add(Message("user", "How does cancellation work?"))
+        }
+        val rows = JSONObject(Transcript.request(history, "Prefer concise answers")).getJSONArray("messages")
+        assertTrue(rows.length() <= 64)
+        assertEquals("user", rows.getJSONObject(rows.length() - 1).getString("role"))
+        assertTrue((0 until rows.length()).any { rows.getJSONObject(it).optString("content").contains("learn Kotlin coroutines") })
+        assertTrue(rows.getJSONObject(rows.length() - 1).getString("content").contains("Prefer concise answers"))
+        for (i in 0 until rows.length()) assertEquals(setOf("role", "content"), rows.getJSONObject(i).keys().asSequence().toSet())
+        val withoutGuidance = JSONObject(Transcript.request(listOf(Message("user", "Hello"))))
+            .getJSONArray("messages").getJSONObject(0).getString("content")
+        assertEquals("Hello", withoutGuidance)
+    }
+
+    @Test fun requestRemainsUnderGatewayLimitForUnicodeAndEscapedText() {
+        val giant = "雪\n\"".repeat(20000)
+        val request = Transcript.request(listOf(Message("user", giant)))
+        assertTrue(request.toByteArray(Charsets.UTF_8).size <= 64 * 1024)
+        val rows = JSONObject(request).getJSONArray("messages")
+        assertEquals(1, rows.length())
+        assertEquals("user", rows.getJSONObject(0).getString("role"))
+    }
 }

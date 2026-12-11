@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -36,14 +38,14 @@ class ThemePreferencesTest {
             assertEquals(ShylyThemeMode.SYSTEM, firstRepository.themeMode.first())
             firstRepository.setThemeMode(ShylyThemeMode.DARK)
             assertEquals(ShylyThemeMode.DARK, firstRepository.themeMode.first())
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
 
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val restartedStore = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
             val restartedRepository = ThemePreferencesRepository(restartedStore)
             assertEquals(ShylyThemeMode.DARK, restartedRepository.themeMode.first())
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
             file.delete()
         }
     }

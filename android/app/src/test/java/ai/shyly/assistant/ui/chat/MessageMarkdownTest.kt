@@ -20,4 +20,33 @@ class MessageMarkdownTest {
         assertTrue(result.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
         assertEquals("https://example.com", result.getStringAnnotations("URL", 0, result.length).single().item)
     }
+
+    @Test fun syntaxHighlighterKeepsCodeAndAddsLanguageTokenStyles() {
+        val source = "fun answer() = 42 // useful"
+        val highlighted = syntaxHighlightedCode(
+            "kotlin", source,
+            keywordColor = androidx.compose.ui.graphics.Color.Blue,
+            stringColor = androidx.compose.ui.graphics.Color.Green,
+            commentColor = androidx.compose.ui.graphics.Color.Gray,
+            numberColor = androidx.compose.ui.graphics.Color.Red,
+            tagColor = androidx.compose.ui.graphics.Color.Magenta,
+        )
+        assertEquals(source, highlighted.text)
+        assertTrue(highlighted.spanStyles.any { it.item.color == androidx.compose.ui.graphics.Color.Blue })
+        assertTrue(highlighted.spanStyles.any { it.item.color == androidx.compose.ui.graphics.Color.Red })
+        assertTrue(highlighted.spanStyles.any { it.item.color == androidx.compose.ui.graphics.Color.Gray })
+    }
+
+    @Test fun htmlTagsUseTagHighlighting() {
+        val highlighted = syntaxHighlightedCode(
+            "html", "<strong>Hi</strong>",
+            keywordColor = androidx.compose.ui.graphics.Color.Blue,
+            stringColor = androidx.compose.ui.graphics.Color.Green,
+            commentColor = androidx.compose.ui.graphics.Color.Gray,
+            numberColor = androidx.compose.ui.graphics.Color.Red,
+            tagColor = androidx.compose.ui.graphics.Color.Magenta,
+        )
+        assertEquals("<strong>Hi</strong>", highlighted.text)
+        assertEquals(2, highlighted.spanStyles.count { it.item.color == androidx.compose.ui.graphics.Color.Magenta })
+    }
 }
