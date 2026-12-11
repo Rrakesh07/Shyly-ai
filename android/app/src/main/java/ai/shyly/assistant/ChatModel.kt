@@ -24,6 +24,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
         .followSslRedirects(false).retryOnConnectionFailure(false).readTimeout(120, TimeUnit.SECONDS).build()
+    private val authApi = FirebaseAuthApi(client, BuildConfig.FIREBASE_KEY)
     private var active: Call? = null
     var messages by mutableStateOf(emptyList<Message>())
         private set
@@ -34,32 +35,52 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signIn(email: String, password: String) {
-        if (signingIn || BuildConfig.FIREBASE_KEY.isEmpty()) return
-        val body = org.json.JSONObject().put("email", email.trim()).put("password", password)
-            .put("returnSecureToken", true).toString().toRequestBody("application/json".toMediaType())
-        val request = Request.Builder().url("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${BuildConfig.FIREBASE_KEY}").post(body).build()
-        val call = client.newCall(request)
-        loginCall = call; signingIn = true; loginError = ""
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = result(null, null)
-            override fun onResponse(call: Call, response: Response) {
-                val json = runCatching { response.use { if (it.isSuccessful) org.json.JSONObject(it.body!!.string()) else null } }.getOrNull()
-                result(json?.optString("idToken"), json?.optString("localId"))
-            }
-            private fun result(id: String?, uid: String?) {
-                main.post {
-                    if (loginCall !== call) return@post
-                    loginCall = null; signingIn = false
-                    if (id.isNullOrBlank() || uid.isNullOrBlank()) { loginError = "Sign-in failed. Check your credentials and connection."; return@post }
-                    val slot = java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray()).joinToString("") { "%02x".format(it) }
+        authenticate(email, password, createAccount = false)
+    }
+
+    fun signUp(email: String, password: String) {
+        authenticate(email, password, createAccount = true)
+    }
+
+    fun clearAuthError() { loginError = "" }
+
+    private fun authenticate(email: String, password: String, createAccount: Boolean) {
+        if (signingIn) return
+        AuthValidation.error(email, password)?.let { loginError = it; return }
+        if (BuildConfig.FIREBASE_KEY.isEmpty()) {
+            loginError = "Firebase Authentication isn't configured for this app."
+            return
+        }
+
+        signingIn = true
+        loginError = ""
+        lateinit var call: Call
+        val callback: (FirebaseUserSession?, String?) -> Unit = { session, error ->
+            main.post {
+                if (loginCall !== call) return@post
+                loginCall = null
+                signingIn = false
+                if (session == null) {
+                    loginError = error ?: "Authentication failed. Please try again."
+                } else {
+                    val slot = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(session.localId.toByteArray()).joinToString("") { "%02x".format(it) }
                     prefs = getApplication<Application>().getSharedPreferences("chat_$slot", 0)
                     messages = Transcript.restore(prefs.getString("history", "[]") ?: "[]")
-                    token = id; signedIn = true
+                    token = session.idToken
+                    signedIn = true
                 }
             }
-        })
+        }
+        call = if (createAccount) authApi.signUp(email, password, callback)
+        else authApi.signIn(email, password, callback)
+        loginCall = call
     }
-    fun signOut() { stop(); token = ""; signedIn = false; messages = emptyList() }
+
+    fun signOut() {
+        loginCall?.cancel(); loginCall = null; signingIn = false
+        stop(); token = ""; signedIn = false; messages = emptyList()
+    }
     fun send(text: String) {
         if (text.isBlank()) return
         requestReply(messages + Message("user", text.trim()))

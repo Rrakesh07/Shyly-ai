@@ -28,15 +28,44 @@ class MainActivity : ComponentActivity() {
                 if (BuildConfig.CHAT_URL.isEmpty() || BuildConfig.FIREBASE_KEY.isEmpty()) {
                     Column(Modifier.safeDrawingPadding().padding(16.dp)) { Text("SHYLY AI: gateway or Firebase configuration is missing.") }
                 } else if (!model.signedIn) {
-                    var email by remember { mutableStateOf("") }
+                    var email by rememberSaveable { mutableStateOf("") }
                     var password by remember { mutableStateOf("") }
+                    var createAccount by rememberSaveable { mutableStateOf(false) }
                     Column(Modifier.safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Sign in to SHYLY AI")
-                        OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true)
+                        Text(if (createAccount) "Create your SHYLY AI account" else "Sign in to SHYLY AI")
+                        OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Next,
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                            ))
                         OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                        Button(enabled = !model.signingIn && email.isNotBlank() && password.isNotEmpty(), onClick = { model.signIn(email, password); password = "" }) { Text(if (model.signingIn) "Signing in…" else "Sign in") }
-                        if (model.loginError.isNotEmpty()) Text(model.loginError)
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                            ))
+                        Button(enabled = !model.signingIn, onClick = {
+                            if (createAccount) model.signUp(email, password) else model.signIn(email, password)
+                            if (model.signingIn) password = ""
+                        }) {
+                            Text(when {
+                                model.signingIn && createAccount -> "Creating account…"
+                                model.signingIn -> "Signing in…"
+                                createAccount -> "Create account"
+                                else -> "Sign in"
+                            })
+                        }
+                        if (model.loginError.isNotEmpty()) {
+                            Text(model.loginError, color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(enabled = !model.signingIn, onClick = {
+                            model.clearAuthError()
+                            createAccount = !createAccount
+                        }) {
+                            Text(if (createAccount) "Already have an account? Sign in" else "New here? Create account")
+                        }
                     }
                 } else Column(Modifier.safeDrawingPadding()) {
                     TextButton(onClick = model::signOut) { Text("Sign out") }
