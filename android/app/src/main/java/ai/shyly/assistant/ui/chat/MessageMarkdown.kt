@@ -1,0 +1,175 @@
+package ai.shyly.assistant.ui.chat
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+
+internal sealed interface MarkdownBlock {
+    data class Text(val source: String) : MarkdownBlock
+    data class Code(val language: String, val source: String) : MarkdownBlock
+}
+
+internal fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
+    val blocks = mutableListOf<MarkdownBlock>()
+    val prose = StringBuilder()
+    var code: StringBuilder? = null
+    var language = ""
+    source.lines().forEach { line ->
+        if (line.trimStart().startsWith("```")) {
+            val active = code
+            if (active == null) {
+                if (prose.isNotEmpty()) blocks += MarkdownBlock.Text(prose.toString().trimEnd()).also { prose.clear() }
+                language = line.trim().removePrefix("```").trim().take(24)
+                code = StringBuilder()
+            } else {
+                blocks += MarkdownBlock.Code(language, active.toString().trimEnd())
+                code = null
+                language = ""
+            }
+        } else if (code != null) {
+            if (code!!.isNotEmpty()) code!!.append('\n')
+            code!!.append(line)
+        } else {
+            if (prose.isNotEmpty()) prose.append('\n')
+            prose.append(line)
+        }
+    }
+    code?.let { blocks += MarkdownBlock.Code(language, it.toString()) }
+    if (prose.isNotEmpty()) blocks += MarkdownBlock.Text(prose.toString())
+    return blocks
+}
+
+internal fun inlineMarkdown(source: String): AnnotatedString {
+    val token = Regex("""\*\*.+?\*\*|__.+?__|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_|\[([^\]]+)\]\((https?://[^)]+)\)""")
+    val result = buildAnnotatedString {
+        var cursor = 0
+        token.findAll(source).forEach { match ->
+            append(source.substring(cursor, match.range.first))
+            val raw = match.value
+            when {
+                raw.startsWith("**") && raw.endsWith("**") || raw.startsWith("__") && raw.endsWith("__") ->
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold)).also { append(raw.substring(2, raw.length - 2)); pop() }
+                raw.startsWith('`') -> pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0x223F6BFF))).also { append(raw.drop(1).dropLast(1)); pop() }
+                raw.startsWith('*') && raw.endsWith('*') || raw.startsWith('_') && raw.endsWith('_') ->
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic)).also { append(raw.substring(1, raw.length - 1)); pop() }
+                raw.startsWith('[') -> {
+                    val label = raw.substringAfter('[').substringBefore(']')
+                    val url = raw.substringAfter("](").removeSuffix(")")
+                    pushStringAnnotation("URL", url)
+                    pushStyle(SpanStyle(color = MaterialThemeColorLink, textDecoration = TextDecoration.Underline))
+                    append(label)
+                    pop(); pop()
+                }
+            }
+            cursor = match.range.last + 1
+        }
+        append(source.substring(cursor))
+    }
+    return result
+}
+
+// Kept as a stable brand accent for the pure markdown parser.
+private val MaterialThemeColorLink = Color(0xFF5475FF)
+
+@Composable
+fun MarkdownContent(source: String, modifier: Modifier = Modifier) {
+    val blocks = remember(source) { parseMarkdownBlocks(source) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        blocks.forEachIndexed { index, block ->
+            when (block) {
+                is MarkdownBlock.Text -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    block.source.lines().forEach { line ->
+                        val trimmed = line.trimStart()
+                        val headingPrefix = trimmed.takeWhile { it == '#' }.take(6)
+                        when {
+                            headingPrefix.isNotEmpty() && trimmed.drop(headingPrefix.length).startsWith(' ') -> Text(
+                                inlineMarkdown(trimmed.drop(headingPrefix.length).trim()),
+                                style = if (headingPrefix.length <= 2) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(vertical = 3.dp),
+                            )
+                            trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> Row {
+                                Text("•  ", color = MaterialTheme.colorScheme.primary)
+                                Text(inlineMarkdown(trimmed.drop(2)), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Regex("^[0-9]+\\. ").containsMatchIn(trimmed) -> Row {
+                                val prefix = trimmed.substringBefore(' ')
+                                Text("$prefix  ", color = MaterialTheme.colorScheme.primary)
+                                Text(inlineMarkdown(trimmed.substringAfter(' ')), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            else -> Text(
+                                inlineMarkdown(line),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                is MarkdownBlock.Code -> CodeBlock(block.language, block.source, key = index)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeBlock(language: String, code: String, key: Int) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(key, code) { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        shape = MaterialTheme.shapes.medium,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(language.ifBlank { "Code" }, Modifier.padding(top = 11.dp), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { clipboard.setText(AnnotatedString(code)); copied = true }) {
+                    Text(if (copied) "Copied" else "Copy code")
+                }
+            }
+            Text(
+                text = code,
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 13.dp),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+fun CopyResponseButton(response: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(response) { mutableStateOf(false) }
+    TextButton(onClick = { clipboard.setText(AnnotatedString(response)); copied = true }) {
+        Text(if (copied) "Copied" else "Copy response")
+    }
+}

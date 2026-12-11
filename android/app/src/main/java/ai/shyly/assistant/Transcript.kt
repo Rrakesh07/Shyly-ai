@@ -6,7 +6,14 @@ import java.io.IOException
 import okio.BufferedSource
 
 enum class Status { COMPLETE, STREAMING, INTERRUPTED }
-data class Message(val role: String, val content: String, val status: Status = Status.COMPLETE, val note: String = "")
+data class Message(
+    val role: String,
+    val content: String,
+    val status: Status = Status.COMPLETE,
+    val note: String = "",
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val createdAt: Long = System.currentTimeMillis(),
+)
 
 internal object Transcript {
     private fun row(m: Message) = JSONObject().put("role", m.role).put("content", m.content)
@@ -28,7 +35,7 @@ internal object Transcript {
     }
 
     fun save(messages: List<Message>): String = JSONArray().apply {
-        messages.forEach { put(row(it).put("status", it.status.name).put("note", it.note)) }
+        messages.forEach { put(row(it).put("status", it.status.name).put("note", it.note).put("id", it.id).put("createdAt", it.createdAt)) }
     }.toString()
 
     fun restore(json: String): List<Message> {
@@ -36,8 +43,14 @@ internal object Transcript {
         return List(rows.length()) { i ->
             val row = rows.getJSONObject(i)
             val state = Status.valueOf(row.getString("status"))
-            Message(row.getString("role"), row.getString("content"),
-                if (state == Status.STREAMING) Status.INTERRUPTED else state, row.optString("note"))
+            Message(
+                role = row.getString("role"),
+                content = row.getString("content"),
+                status = if (state == Status.STREAMING) Status.INTERRUPTED else state,
+                note = row.optString("note"),
+                id = row.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString(),
+                createdAt = row.optLong("createdAt", System.currentTimeMillis()),
+            )
         }
     }
 }

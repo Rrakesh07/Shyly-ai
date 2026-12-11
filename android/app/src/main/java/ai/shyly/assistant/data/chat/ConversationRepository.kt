@@ -1,0 +1,108 @@
+package ai.shyly.assistant.data.chat
+
+import androidx.room.withTransaction
+import ai.shyly.assistant.Message
+import ai.shyly.assistant.Status
+import kotlinx.coroutines.flow.Flow
+import java.util.UUID
+
+class ConversationRepository(private val database: ChatDatabase) {
+    private val dao = database.chatDao()
+
+    fun observeConversations(accountId: String): Flow<List<ConversationEntity>> = dao.observeConversations(accountId)
+    suspend fun conversations(accountId: String): List<ConversationEntity> = dao.conversations(accountId)
+
+    suspend fun recoverInterruptedMessages(accountId: String) = dao.markAccountStreamingInterrupted(accountId)
+    suspend fun conversation(accountId: String, id: String): ConversationEntity? = dao.conversation(accountId, id)
+
+    suspend fun messages(conversationId: String): List<Message> {
+        dao.markStreamingInterrupted(conversationId)
+        return dao.messages(conversationId).map(MessageEntity::toMessage)
+    }
+
+    suspend fun createConversation(
+        accountId: String,
+        id: String = UUID.randomUUID().toString(),
+        now: Long = System.currentTimeMillis(),
+    ): ConversationEntity {
+        val conversation = ConversationEntity(id, accountId, "New chat", false, now, now)
+        dao.saveConversation(conversation)
+        return conversation
+    }
+
+    suspend fun beginTurn(
+        accountId: String,
+        conversationId: String,
+        history: List<Message>,
+        streamingReply: Message,
+        removeMessageId: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ) = database.withTransaction {
+        val current = dao.conversation(accountId, conversationId)
+        val firstPrompt = history.firstOrNull { it.role == "user" }?.content
+        val title = if (current == null || (!current.titleIsCustom && dao.messageCount(conversationId) == 0 && firstPrompt != null)) {
+            firstPrompt?.let(::conversationTitle) ?: current?.title ?: "New chat"
+        } else current.title
+        val conversation = current?.copy(
+            title = title,
+            updatedAt = now,
+        ) ?: ConversationEntity(conversationId, accountId, title, false, now, now)
+        dao.saveConversation(conversation)
+        if (removeMessageId != null) dao.deleteMessage(conversationId, removeMessageId)
+        dao.insertMessagesIfAbsent(history.mapIndexed { index, message -> message.toEntity(conversationId, index) })
+        dao.saveMessage(streamingReply.toEntity(conversationId, history.size))
+    }
+
+    suspend fun saveMessage(conversationId: String, position: Int, message: Message, touch: Boolean = false) {
+        dao.saveMessage(message.toEntity(conversationId, position))
+        if (touch) dao.touchConversation(conversationId, System.currentTimeMillis())
+    }
+
+    suspend fun rename(accountId: String, id: String, title: String): Boolean {
+        val existing = dao.conversation(accountId, id) ?: return false
+        dao.saveConversation(existing.copy(title = title.trim().take(80), titleIsCustom = true))
+        return true
+    }
+
+    suspend fun delete(accountId: String, id: String): Boolean = dao.deleteConversation(accountId, id) > 0
+
+    suspend fun load(accountId: String, id: String): List<Message>? {
+        if (dao.conversation(accountId, id) == null) return null
+        return messages(id)
+    }
+
+    suspend fun restoreSnapshot(conversation: ConversationEntity, messages: List<Message>) = database.withTransaction {
+        dao.saveConversation(conversation)
+        dao.clearMessages(conversation.id)
+        dao.insertMessagesIfAbsent(messages.mapIndexed { index, message -> message.toEntity(conversation.id, index) })
+    }
+
+}
+
+internal fun conversationTitle(text: String): String {
+    val clean = text.replace(Regex("\\s+"), " ").trim()
+    if (clean.isEmpty()) return "New chat"
+    val sentenceEnd = Regex("[.!?](?:\\s|$)").find(clean)?.range?.last
+    val title = if (sentenceEnd != null) clean.substring(0, sentenceEnd + 1).trim() else clean
+    return if (title.length <= 52) title else title.take(49).trimEnd() + "…"
+}
+
+private fun Message.toEntity(conversationId: String, position: Int) = MessageEntity(
+    id = id,
+    conversationId = conversationId,
+    position = position,
+    role = role,
+    content = content,
+    status = status.name,
+    note = note,
+    createdAt = createdAt,
+)
+
+private fun MessageEntity.toMessage() = Message(
+    role = role,
+    content = content,
+    status = runCatching { Status.valueOf(status) }.getOrDefault(Status.INTERRUPTED),
+    note = note,
+    id = id,
+    createdAt = createdAt,
+)

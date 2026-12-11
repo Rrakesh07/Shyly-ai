@@ -10,7 +10,8 @@ class TranscriptTest {
     @Test fun roundTripRecoversPartialWithoutLeakingStatusIntoRequest() {
         val original = listOf(Message("user", "hello\nworld"), Message("assistant", "part", Status.STREAMING))
         val recovered = Transcript.restore(Transcript.save(original))
-        assertEquals(listOf(original.first(), Message("assistant", "part", Status.INTERRUPTED)), recovered)
+        assertEquals(original.first(), recovered.first())
+        assertEquals(original.last().copy(status = Status.INTERRUPTED), recovered.last())
         val rows = JSONObject(Transcript.request(recovered + Message("assistant", "", Status.INTERRUPTED))).getJSONArray("messages")
         assertEquals(2, rows.length())
         for (i in original.indices) {

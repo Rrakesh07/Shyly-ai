@@ -7,8 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
@@ -34,11 +37,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import ai.shyly.assistant.data.chat.ConversationEntity
 import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.ThemeViewModel
 import ai.shyly.assistant.ui.brand.ShylyBrandLockup
 import ai.shyly.assistant.ui.components.GlassPanel
 import ai.shyly.assistant.ui.components.ShylyBackdrop
+import ai.shyly.assistant.ui.chat.CopyResponseButton
+import ai.shyly.assistant.ui.chat.MarkdownContent
 import ai.shyly.assistant.ui.settings.AppearanceDialog
 import ai.shyly.assistant.ui.theme.ShylyTheme
 
@@ -105,6 +111,7 @@ private fun AssistantApp(
     onThemeModeSelected: (ShylyThemeMode) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(AssistantDestination.HOME) }
+    var showingConversation by rememberSaveable { mutableStateOf(false) }
     val saveableStateHolder = rememberSaveableStateHolder()
     val section = destinationFor(configured = true, signedIn = model.signedIn, selected = selected)
     Scaffold(
@@ -120,7 +127,10 @@ private fun AssistantApp(
                 ).forEach { (destination, label) ->
                     NavigationBarItem(
                         selected = selected == destination,
-                        onClick = { selected = destination },
+                        onClick = {
+                            selected = destination
+                            if (destination == AssistantDestination.CHATS) showingConversation = false
+                        },
                         icon = { AssistantGlyph(destination, selected == destination) },
                         label = { Text(label) },
                         alwaysShowLabel = true,
@@ -139,19 +149,35 @@ private fun AssistantApp(
                     AssistantDestination.HOME -> AssistantHomeScreen(
                         userEmail = model.userEmail,
                         messages = model.messages,
-                        onSend = { text -> model.send(text); selected = AssistantDestination.CHATS },
+                        onSend = { text -> model.send(text); selected = AssistantDestination.CHATS; showingConversation = true },
                         onOpenChats = { selected = AssistantDestination.CHATS },
                     )
-                    AssistantDestination.CHATS -> ChatScreen(
-                        messages = model.messages,
-                        enabled = true,
-                        send = model::send,
-                        stop = model::stop,
-                        retry = model::retry,
-                    )
+                    AssistantDestination.CHATS -> if (showingConversation) {
+                        val title = model.conversations.firstOrNull { it.id == model.activeConversationId }?.title ?: "Chat"
+                        ChatScreen(
+                            messages = model.messages,
+                            enabled = true,
+                            send = model::send,
+                            stop = model::stop,
+                            retry = model::retry,
+                            conversationTitle = title,
+                            storageError = model.storageError,
+                            onBack = { showingConversation = false },
+                            onNewChat = { model.createConversation(); showingConversation = true },
+                        )
+                    } else {
+                        ConversationsScreen(
+                            conversations = model.conversations,
+                            storageError = model.storageError,
+                            onNewChat = { model.createConversation(); showingConversation = true },
+                            onOpen = { id -> model.openConversation(id); showingConversation = true },
+                            onRename = model::renameConversation,
+                            onDelete = model::deleteConversation,
+                        )
+                    }
                     AssistantDestination.EXPLORE -> ExploreScreen(
                         enabled = model.messages.lastOrNull()?.status != Status.STREAMING,
-                        onTryPrompt = { prompt -> model.send(prompt); selected = AssistantDestination.CHATS },
+                        onTryPrompt = { prompt -> model.send(prompt); selected = AssistantDestination.CHATS; showingConversation = true },
                     )
                     AssistantDestination.PROFILE -> ProfileScreen(
                         userEmail = model.userEmail,
@@ -455,22 +481,176 @@ private fun AssistantOrbState.tint() = when (this) {
 }
 
 @Composable
+private fun ConversationsScreen(
+    conversations: List<ConversationEntity>,
+    storageError: String,
+    onNewChat: () -> Unit,
+    onOpen: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenTitle("Chats", "Conversations")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Your conversations", style = MaterialTheme.typography.titleLarge)
+            Button(onClick = onNewChat) { Text("New chat") }
+        }
+        if (storageError.isNotBlank()) StorageNotice(storageError, Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        if (conversations.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Text("Start a new conversation", style = MaterialTheme.typography.titleMedium)
+                    Text("Your saved chats will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = onNewChat, modifier = Modifier.padding(top = 12.dp)) { Text("New chat") }
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(conversations, key = { it.id }) { conversation ->
+                    ConversationRow(
+                        conversation = conversation,
+                        onOpen = { onOpen(conversation.id) },
+                        onRename = { title -> onRename(conversation.id, title) },
+                        onDelete = { onDelete(conversation.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRow(
+    conversation: ConversationEntity,
+    onOpen: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showRename by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showDelete by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var editedTitle by remember(conversation.id, conversation.title) { mutableStateOf(conversation.title) }
+    Surface(
+        onClick = onOpen,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)),
+        shadowElevation = 4.dp,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(conversation.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(formatConversationTime(conversation.updatedAt), Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box {
+                TextButton(onClick = { menuExpanded = true }) { Text("More") }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Rename") }, onClick = {
+                        editedTitle = conversation.title; menuExpanded = false; showRename = true
+                    })
+                    DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                        menuExpanded = false; showDelete = true
+                    })
+                }
+            }
+        }
+    }
+    if (showRename) AlertDialog(
+        onDismissRequest = { showRename = false },
+        title = { Text("Rename conversation") },
+        text = {
+            OutlinedTextField(
+                value = editedTitle,
+                onValueChange = { editedTitle = it.take(80) },
+                label = { Text("Conversation title") },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = editedTitle.isNotBlank(), onClick = {
+                onRename(editedTitle.trim()); showRename = false
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } },
+    )
+    if (showDelete) AlertDialog(
+        onDismissRequest = { showDelete = false },
+        title = { Text("Delete conversation?") },
+        text = { Text("“${conversation.title}” and its messages will be removed from this device.") },
+        confirmButton = { TextButton(onClick = { onDelete(); showDelete = false }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun StorageNotice(message: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.82f),
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Text(message, Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+    }
+}
+
+private fun formatConversationTime(time: Long): String {
+    val dateTime = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault())
+    val today = java.time.LocalDate.now()
+    val pattern = if (dateTime.toLocalDate() == today) "h:mm a" else "MMM d, h:mm a"
+    return java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.getDefault()).format(dateTime)
+}
+
+private fun formatMessageTime(time: Long): String = java.time.format.DateTimeFormatter
+    .ofPattern("h:mm a", java.util.Locale.getDefault())
+    .format(java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()))
+
+@Composable
+private fun ThinkingIndicator(modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        Text("SHYLY AI is thinking…", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
 internal fun ChatScreen(
     messages: List<Message>,
     enabled: Boolean,
     send: (String) -> Unit,
     stop: () -> Unit,
     retry: (() -> Unit)? = null,
-    onSignOut: () -> Unit = {},
-    themeMode: ShylyThemeMode = ShylyThemeMode.SYSTEM,
-    onThemeModeSelected: (ShylyThemeMode) -> Unit = {},
+    conversationTitle: String = "Your conversation",
+    storageError: String = "",
+    onBack: (() -> Unit)? = null,
+    onNewChat: (() -> Unit)? = null,
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
     val busy = messages.lastOrNull()?.status == Status.STREAMING
     val list = rememberLazyListState()
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) list.scrollToItem(0) }
+    val latestLength = messages.lastOrNull()?.content?.length ?: 0
+    LaunchedEffect(messages.size, latestLength, messages.lastOrNull()?.status) {
+        if (messages.isNotEmpty()) list.scrollToItem(0)
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
-        ScreenTitle("Chats", "Your conversation")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) TextButton(onClick = onBack) { Text("All chats") }
+            Column(Modifier.weight(1f)) {
+                Text(conversationTitle, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text("Private conversation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (onNewChat != null) TextButton(onClick = onNewChat) { Text("New chat") }
+        }
+        if (storageError.isNotBlank()) StorageNotice(storageError, Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         GlassPanel(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 4.dp), contentPadding = PaddingValues(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -498,26 +678,40 @@ internal fun ChatScreen(
                         Text("Ask anything to begin.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                items(messages.asReversed()) { message ->
-                    val user = message.role == "user"
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = if (user) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                        shape = MaterialTheme.shapes.medium,
+                items(messages.asReversed(), key = { it.id }) { message ->
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(tween(170)) + expandVertically(tween(190)),
                     ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text(if (user) "You" else "Shyly", style = MaterialTheme.typography.labelLarge,
-                                color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary)
-                            if (message.content.isNotEmpty()) Text(message.content, Modifier.padding(top = 4.dp))
-                            if (message.status == Status.STREAMING) Text("Replying…", Modifier.padding(top = 5.dp),
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (message.status == Status.INTERRUPTED) Text(
-                                listOf("Interrupted", message.note).filter { it.isNotBlank() }.joinToString(" · "),
-                                Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    val user = message.role == "user"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(0.94f),
+                            color = if (user) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f),
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        ) {
+                            Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (user) "You" else "SHYLY AI", style = MaterialTheme.typography.labelLarge,
+                                        color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary)
+                                    Text(formatMessageTime(message.createdAt), style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (message.content.isNotEmpty()) MarkdownContent(message.content, Modifier.padding(top = 6.dp))
+                                if (message.status == Status.STREAMING) ThinkingIndicator(Modifier.padding(top = 7.dp))
+                                if (message.status == Status.INTERRUPTED) Text(
+                                    message.note.ifBlank { "Response stopped. You can retry." },
+                                    Modifier.padding(top = 7.dp), style = MaterialTheme.typography.labelMedium,
+                                    color = if (message.note.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!user && message.content.isNotBlank() && message.status != Status.STREAMING) {
+                                    CopyResponseButton(message.content)
+                                }
+                            }
                         }
+                    }
                     }
                 }
             }

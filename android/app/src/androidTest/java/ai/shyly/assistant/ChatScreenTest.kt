@@ -24,7 +24,7 @@ class ChatScreenTest {
         ui.onNodeWithText("Hello").assertExists()
         ui.onNodeWithText("Stop").performClick()
         ui.onNodeWithText("Partial reply").assertExists()
-        ui.onNodeWithText("Interrupted").assertExists()
+        ui.onNodeWithText("Response stopped. You can retry.").assertExists()
         ui.onNodeWithText("Send").assertIsNotEnabled()
     }
 }
