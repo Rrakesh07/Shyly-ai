@@ -89,8 +89,8 @@ jobs:
           # The integer attribute is printed in hex, e.g. (type 0x10)0x1a.
           MIN_SDK=$(echo "$BADGING" | sed -n "s/^sdkVersion:'\([0-9][0-9]*\)'.*/\1/p" | head -1)
           if [ -z "$MIN_SDK" ]; then
-            MIN_SDK_HEX=$("$AAPT2" dump xmltree "$APK" \
-              | sed -n 's/.*minSdkVersion[^)]*)(type 0x10)0x\([0-9a-fA-F]*\).*/\1/p' \
+            MIN_SDK_HEX=$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml \
+              | sed -n 's/.*minSdkVersion[^)]*)=(type 0x10)0x\([0-9a-fA-F]*\).*/\1/p' \
               | head -1)
             test -n "$MIN_SDK_HEX" || { echo "FAIL: could not read minSdkVersion from APK manifest"; exit 1; }
             MIN_SDK=$((16#$MIN_SDK_HEX))
