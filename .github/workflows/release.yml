@@ -24,10 +24,13 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install platform and build-tools
-        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+        uses: android-actions/setup-android@v4
+        with:
+          # Install only the components this project needs. Do NOT request the
+          # obsolete 'tools' package: Google no longer serves it, and asking for
+          # it is what made the previous run fail with
+          # "Failed to find package 'tools'".
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
 
       - name: Restore permanent release keystore
         env:
