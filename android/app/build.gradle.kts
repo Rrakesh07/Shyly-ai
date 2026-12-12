@@ -4,9 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.kapt")
 }
-val gateway = providers.environmentVariable("SHYLY_CHAT_URL").orElse("").get()
+val gateway = "https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat"
 val firebaseKey = providers.environmentVariable("SHYLY_FIREBASE_CLIENT_KEY").orElse("").get()
-require(gateway.isEmpty() || Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
+require(Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
 require(firebaseKey.isEmpty() || Regex("[A-Za-z0-9_-]{16,100}").matches(firebaseKey)) { "Invalid Firebase public client key format" }
 val signingFields = listOf("SHYLY_KEYSTORE_PATH", "SHYLY_KEY_ALIAS", "SHYLY_STORE_PASSWORD", "SHYLY_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
 val hasSigning = signingFields.all { !it.isNullOrBlank() }
@@ -32,6 +32,7 @@ android {
     }
     buildTypes {
         release {
+            require(firebaseKey.isNotEmpty()) { "Release requires SHYLY_FIREBASE_CLIENT_KEY from the protected build environment" }
             if (hasSigning) {
                 require(gateway.isNotEmpty() && firebaseKey.isNotEmpty()) { "Release signing requires gateway and Firebase client configuration" }
                 signingConfig = signingConfigs.getByName("production")
