@@ -36,6 +36,7 @@ test('configuration requires explicit upstream settings', () => {
 });
 
 test('proxies streamed deltas and emits done', async t => {
+  const logs = [];
   const upstream = http.createServer((req, res) => {
     assert.equal(req.headers.authorization, 'Bearer upstream-secret');
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -43,25 +44,41 @@ test('proxies streamed deltas and emits done', async t => {
     setTimeout(() => { res.end('data: [DONE]\n\n'); }, 5);
   });
   const upstreamPort = await listen(upstream);
-  const gateway = createGateway(testConfig({ url: `http://127.0.0.1:${upstreamPort}/v1/chat/completions`, key: 'upstream-secret' }), authenticateTestUser);
+  const gateway = createGateway(testConfig({ url: `http://127.0.0.1:${upstreamPort}/v1/chat/completions`, key: 'upstream-secret' }), authenticateTestUser, entry => logs.push(entry));
   const gatewayPort = await listen(gateway);
   t.after(async () => { await close(gateway); await close(upstream); });
-  assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] }, { authorization: 'Bearer invalid' })).status, 401);
-  assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] })).status, 200);
+  assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'private-user-message' }] }, { authorization: 'Bearer invalid' })).status, 401);
+  assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'private-user-message' }] })).status, 200);
   assert.deepEqual(await health(gatewayPort), { status: 200, body: { status: 'ok' } });
-  assert.deepEqual((await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] })).lines, [{ type: 'delta', text: 'hello' }, { type: 'done' }]);
+  assert.deepEqual((await request(gatewayPort, { messages: [{ role: 'user', content: 'private-user-message' }] })).lines, [{ type: 'delta', text: 'hello' }, { type: 'done' }]);
+  assert.deepEqual(logs.map(({ event, outcome, status }) => [event, outcome, status]), [
+    ['chat_request_received', undefined, undefined],
+    ['firebase_authentication', 'failure', undefined],
+    ['chat_request_received', undefined, undefined],
+    ['firebase_authentication', 'success', undefined],
+    ['upstream_response', 'success', 200],
+    ['ndjson_stream', 'success', undefined],
+    ['chat_request_received', undefined, undefined],
+    ['firebase_authentication', 'success', undefined],
+    ['upstream_response', 'success', 200],
+    ['ndjson_stream', 'success', undefined],
+  ]);
+  const logText = JSON.stringify(logs);
+  for (const privateValue of ['valid-test-token', 'invalid', 'upstream-secret', 'private-user-message']) assert.equal(logText.includes(privateValue), false);
 });
 
 test('returns safe error for upstream failure and rejects unsafe input', async t => {
+  const logs = [];
   const upstream = http.createServer((_req, res) => res.writeHead(503).end());
   const upstreamPort = await listen(upstream);
-  const gateway = createGateway(testConfig({ url: `http://127.0.0.1:${upstreamPort}/chat`, key: 'key' }), authenticateTestUser);
+  const gateway = createGateway(testConfig({ url: `http://127.0.0.1:${upstreamPort}/chat`, key: 'key' }), authenticateTestUser, entry => logs.push(entry));
   const gatewayPort = await listen(gateway);
   t.after(async () => { await close(gateway); await close(upstream); });
   const unauthorized = await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] }, { authorization: 'Bearer invalid' });
   assert.equal(unauthorized.status, 401);
   const failure = await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(failure.status, 502); assert.deepEqual(failure.lines, [{ type: 'error', message: 'Upstream request failed.' }]);
+  assert.deepEqual(logs.filter(entry => entry.event === 'upstream_response'), [{ event: 'upstream_response', status: 503, outcome: 'failure' }]);
   assert.equal((await request(gatewayPort, { messages: [{ role: 'system', content: 'no' }] })).status, 400);
   assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'no' }] }, { origin: 'http://evil.test' })).status, 403);
 });

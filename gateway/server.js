@@ -101,10 +101,13 @@ export async function verifyFirebaseToken(token, projectId, keys = FIREBASE_JWKS
   }
 }
 
-export function createGateway(config, authenticate = verifyFirebaseToken) {
+export function createGateway(config, authenticate = verifyFirebaseToken, logger = entry => console.info(JSON.stringify(entry))) {
   let active = 0;
   const recentStarts = [];
   const server = http.createServer({ maxHeaderSize: 8192, headersTimeout: 10000, requestTimeout: 15000 }, async (req, res) => {
+    const isChatRequest = req.method === 'POST' && req.url === '/v1/chat';
+    const log = (event, details = {}) => logger({ event, ...details });
+    if (isChatRequest) log('chat_request_received', { method: 'POST', path: '/v1/chat' });
     const abort = new AbortController();
     res.once('close', () => abort.abort());
     let admitted = false, timer;
@@ -130,10 +133,17 @@ export function createGateway(config, authenticate = verifyFirebaseToken) {
       if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '') || req.headers['content-encoding']) throw new Failure(415, 'Expected uncompressed JSON.');
       if (Number(req.headers['content-length']) > BODY_LIMIT) throw new Failure(413, 'Request too large.');
       const authorization = req.headers.authorization ?? '';
-      if (authorization.length > 8200 || !authorization.startsWith('Bearer ')) throw new Failure(401, 'Authentication required.');
+      if (authorization.length > 8200 || !authorization.startsWith('Bearer ')) {
+        if (isChatRequest) log('firebase_authentication', { outcome: 'failure' });
+        throw new Failure(401, 'Authentication required.');
+      }
       let userId;
       try { userId = await authenticate(authorization.slice(7), config.firebaseProjectId); }
-      catch { throw new Failure(401, 'Valid Firebase sign-in required.'); }
+      catch {
+        if (isChatRequest) log('firebase_authentication', { outcome: 'failure' });
+        throw new Failure(401, 'Valid Firebase sign-in required.');
+      }
+      if (isChatRequest) log('firebase_authentication', { outcome: 'success' });
       const now = Date.now();
       while (recentStarts.length && recentStarts[0].time <= now - 60000) recentStarts.shift();
       const userStarts = recentStarts.filter(entry => entry.uid === userId).length;
@@ -141,16 +151,25 @@ export function createGateway(config, authenticate = verifyFirebaseToken) {
       recentStarts.push({ time: now, uid: userId }); active++; admitted = true;
       const messages = await readMessages(req);
       timer = setTimeout(() => abort.abort(), 60000);
-      const upstream = await fetch(config.url, {
-        method: 'POST', redirect: 'error', signal: abort.signal,
-        headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ model: config.model, messages, stream: true, max_tokens: 1024 })
-      });
-      if (!upstream.ok || upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') throw new Error();
+      let upstream;
+      try {
+        upstream = await fetch(config.url, {
+          method: 'POST', redirect: 'error', signal: abort.signal,
+          headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({ model: config.model, messages, stream: true, max_tokens: 1024 })
+        });
+      } catch {
+        if (isChatRequest) log('upstream_response', { status: null, outcome: 'failure' });
+        throw new Error();
+      }
+      const upstreamAccepted = upstream.ok && upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/event-stream';
+      if (isChatRequest) log('upstream_response', { status: upstream.status, outcome: upstreamAccepted ? 'success' : 'failure' });
+      if (!upstreamAccepted) throw new Error();
       for await (const text of streamEvents(upstream.body)) {
         if (!res.write(line({ type: 'delta', text }))) await once(res, 'drain', { signal: abort.signal });
       }
       res.end(line({ type: 'done' }));
+      if (isChatRequest) log('ndjson_stream', { outcome: 'success' });
     } catch (err) {
       if (!res.destroyed) {
         if (!res.headersSent) { res.statusCode = err instanceof Failure ? err.status : 502; res.setHeader('Connection', 'close'); }
