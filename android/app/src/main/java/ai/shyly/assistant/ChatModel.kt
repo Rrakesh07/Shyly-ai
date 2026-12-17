@@ -399,36 +399,37 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
      * still verifies that declaration, so a missing manifest entry fails closed.
      */
     private fun permissionGranted(permission: ToolPermission): Boolean {
+        val app = getApplication<Application>()
         return when (permission) {
             ToolPermission.NONE -> true
             ToolPermission.SET_ALARM -> {
                 ContextCompat.checkSelfPermission(
-                    application,
+                    app,
                     SET_ALARM_PERMISSION,
                 ) == PackageManager.PERMISSION_GRANTED
             }
             ToolPermission.MICROPHONE -> {
                 val manifestPermission = Manifest.permission.RECORD_AUDIO
-                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
             ToolPermission.CALL_PHONE -> {
                 // No production tool uses CALL_PHONE any more (open_dialer uses
                 // ACTION_DIAL and needs no call permission); fail closed if a
                 // tool ever declares it without the manifest permission.
                 val manifestPermission = Manifest.permission.CALL_PHONE
-                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
             ToolPermission.READ_CONTACTS -> {
                 val manifestPermission = Manifest.permission.READ_CONTACTS
-                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
             ToolPermission.READ_EXTERNAL_STORAGE -> {
                 val manifestPermission = Manifest.permission.READ_EXTERNAL_STORAGE
-                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
             ToolPermission.WRITE_EXTERNAL_STORAGE -> {
                 val manifestPermission = Manifest.permission.WRITE_EXTERNAL_STORAGE
-                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
         }
     }
