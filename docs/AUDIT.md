@@ -169,11 +169,12 @@ The differing certificates confirm that each fresh CI runner is generating its o
 
 ### Stage 2 (install/signing, architecture, security)
 
-1. Generate or designate **one stable debug keystore** and store it only in GitHub Secrets (for example base64 keystore + alias + store/key passwords). Restore it in the debug workflow, configure the `debug` signing config, and verify the same certificate on every run.
-2. Publish the stable debug certificate **SHA-1 and SHA-256** for Firebase registration without exposing the private key or passwords.
-3. Decide and document `versionCode` progression. Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data.
-4. Fix `.github/workflows/release.yml`'s stale gateway check and stale `SHYLY_CHAT_URL` documentation; keep release signing secret-backed and do not create tags/releases without user instruction.
-5. Resolve the debug APK gateway strategy for Stage 7: either use `adb reverse tcp:8765 tcp:8765` with a configured local gateway or deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged.
+1. **Reuse the existing release keystore; do not create a new key without asking.** GitHub secret names `SHYLY_KEYSTORE_BASE64`, `SHYLY_KEY_ALIAS`, `SHYLY_KEY_PASSWORD`, and `SHYLY_STORE_PASSWORD` are present, and `.github/workflows/release.yml` already restores and verifies a release keystore. Keep that secret-backed release key for release signing; only update the stale gateway check in item 4.
+2. Provision **one stable debug keystore** separately for CI debug builds and store it only in GitHub Secrets (never committed), or otherwise designate a single stable debug signing identity with user approval. Restore it in the debug workflow, configure the `debug` signing config, and verify the same certificate on every run.
+3. Publish the stable debug certificate **SHA-1 and SHA-256** for Firebase registration without exposing the private key or passwords.
+4. Decide and document `versionCode` progression. Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data.
+5. Fix `.github/workflows/release.yml`'s stale gateway check and stale `SHYLY_CHAT_URL` documentation; keep release signing secret-backed and do not create tags/releases without user instruction.
+6. Resolve the debug APK gateway strategy for Stage 7: either use `adb reverse tcp:8765 tcp:8765` with a configured local gateway or deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged.
 
 ### Stage 3–5 (chat, voice, orb/UI, memory/actions)
 
