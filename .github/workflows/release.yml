@@ -124,7 +124,7 @@ jobs:
           test -n "$DEX_FILES" || { echo "FAIL: no dex files extracted from APK"; exit 1; }
           echo "Scanned dex files: $(echo "$DEX_FILES" | wc -l)"
 
-          grep -aq 'shyly-ai-1.onrender.com/v1/chat' $DEX_FILES \
+          grep -aq 'shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat' $DEX_FILES \
             || { echo "FAIL: live gateway URL not embedded"; exit 1; }
           if grep -aq '127.0.0.1:8765' $DEX_FILES; then
             echo "FAIL: debug gateway URL embedded in release build"; exit 1

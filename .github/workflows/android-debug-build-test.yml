@@ -40,6 +40,25 @@ jobs:
           }
           echo "SHYLY_FIREBASE_CLIENT_KEY secret is present."
 
+      - name: Restore stable debug keystore from secret
+        env:
+          SHYLY_DEBUG_KEYSTORE_BASE64: ${{ secrets.SHYLY_DEBUG_KEYSTORE_BASE64 }}
+          SHYLY_DEBUG_KEY_ALIAS: ${{ secrets.SHYLY_DEBUG_KEY_ALIAS }}
+          SHYLY_DEBUG_STORE_PASSWORD: ${{ secrets.SHYLY_DEBUG_STORE_PASSWORD }}
+          SHYLY_DEBUG_KEY_PASSWORD: ${{ secrets.SHYLY_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$SHYLY_DEBUG_KEYSTORE_BASE64" || {
+            echo "Missing repository secret SHYLY_DEBUG_KEYSTORE_BASE64; debug signing will use AGP auto-generated key."
+            exit 1
+          }
+          umask 077
+          printf '%s' "$SHYLY_DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/shyly-debug.keystore"
+          chmod 600 "$RUNNER_TEMP/shyly-debug.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/shyly-debug.keystore" \
+            -storepass:env SHYLY_DEBUG_STORE_PASSWORD -alias "$SHYLY_DEBUG_KEY_ALIAS" >/dev/null
+          echo "Debug keystore restored and alias verified."
+
       - name: Run Android JVM unit tests
         working-directory: android
         env:
@@ -61,7 +80,8 @@ jobs:
         working-directory: android
         env:
           SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
-        run: ./gradlew --no-daemon :app:assembleDebug
+          SHYLY_DEBUG_KEYSTORE_PATH: ${{ runner.temp }}/shyly-debug.keystore
+        run: ./gradlew --no-daemon -PSHYLY_DEBUG_KEYSTORE_PATH=${{ runner.temp }}/shyly-debug.keystore :app:assembleDebug
 
       - name: Verify debug APK and stage artifact
         working-directory: android

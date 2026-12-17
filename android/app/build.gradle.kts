@@ -30,6 +30,12 @@ android {
         storePassword = signingFields[2]
         keyPassword = signingFields[3]
     }
+    signingConfigs.create("debug") {
+        storeFile = file(System.getProperty("SHYLY_DEBUG_KEYSTORE_PATH", ""))
+        keyAlias = System.getenv("SHYLY_DEBUG_KEY_ALIAS") ?: ""
+        storePassword = System.getenv("SHYLY_DEBUG_STORE_PASSWORD") ?: ""
+        keyPassword = System.getenv("SHYLY_KEY_PASSWORD") ?: ""
+    }
     buildTypes {
         release {
             require(firebaseKey.isNotEmpty()) { "Release requires SHYLY_FIREBASE_CLIENT_KEY from the protected build environment" }
@@ -38,7 +44,10 @@ android {
                 signingConfig = signingConfigs.getByName("production")
             }
         }
-        debug { buildConfigField("String", "CHAT_URL", "\"http://127.0.0.1:8765/v1/chat\"") } }
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("String", "CHAT_URL", "\"http://127.0.0.1:8765/v1/chat\"")
+        }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
