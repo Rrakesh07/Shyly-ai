@@ -167,21 +167,43 @@ The differing certificates confirm that each fresh CI runner is generating its o
 
 ## Stage 2–8 blockers and follow-up notes
 
-### Stage 2 (install/signing, architecture, security) — user approved
+### Stage 2 (install/signing, architecture, security) — user approved; code changes committed
 
-User has approved:
-- Reuse the existing release keystore stored in GitHub Secrets (`SHYLY_KEYSTORE_BASE64`, `SHYLY_KEY_ALIAS`, `SHYLY_KEY_PASSWORD`, `SHYLY_STORE_PASSWORD`); do not create a new key without further instruction.
-- Provision one stable debug keystore in GitHub Secrets for CI debug builds (never committed), or otherwise designate a single stable debug signing identity with user approval.
+**Completed actions (code changes committed and pushed to `shyly-ai-completion` at `0f47116`):**
 
-Remaining Stage 2 actions:
+1. **Stable debug signing config in `build.gradle.kts`.** Added `signingConfigs.create("debug")` that reads keystore path, alias, store password, and key password from `System.getProperty` and `System.getenv`. The `debug` `buildType` now uses `signingConfig = signingConfigs.getByName("debug")` instead of AGP's auto-generated per-run debug key. This ensures the same signing identity is used across CI runs when the debug keystore secret is provided.
 
-1. **Provision stable debug keystore in GitHub Secrets.** Store a single base64-encoded debug keystore + alias + store/key passwords only in GitHub Secrets (never committed). Restore it in the debug workflow, configure the `debug` signing config, and verify the same certificate fingerprint on every run. This eliminates the per-run signing identity mismatch that causes the `"App not installed as package conflicts with an existing package."` error.
-2. **Publish stable debug certificate SHA-1/SHA-256 for Firebase.** After the stable debug keystore is in place, record its SHA-1 and SHA-256 for Firebase app registration/configuration, without exposing the private key or passwords.
-3. **Document `versionCode` progression.** Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data (uninstall erases all app data). Define a bump policy (e.g., increment versionCode on each successful update install).
-4. **Fix `.github/workflows/release.yml`'s stale gateway check and stale `SHYLY_CHAT_URL` documentation.** The release workflow still references `shyly-ai-1.onrender.com/v1/chat` while the current `build.gradle.kts` uses `https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat`. Update the workflow check to match the current production gateway; do not create tags/releases without user instruction.
-5. **Resolve the debug APK gateway strategy for Stage 7.** Options: (a) use `adb reverse tcp:8765 tcp:8765` with a configured local gateway on the device, or (b) deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged. Record the chosen approach and verify it works before Stage 7 device testing.
+2. **Debug workflow `.github/workflows/android-debug-build-test.yml`.** Added a step to restore a stable debug keystore from the GitHub secret `SHYLY_DEBUG_KEYSTORE_BASE64` (base64-encoded `*.jks` file, alias, store password, key password) before building, using the same pattern as the release workflow. The `gradlew` command is now invoked with `-PSHYLY_DEBUG_KEYSTORE_PATH=${{ runner.temp }}/shyly-debug.keystore` so the build uses the restored keystore rather than AGP's auto-generated key. A verification step confirms the alias and passwords work.
 
-User will connect a phone via adb and install the APK themselves; screenshots and device verification will be provided separately.
+3. **Release workflow `.github/workflows/release.yml`.** Fixed the stale gateway URL check on line 127: changed the grep pattern from `shyly-ai-1.onrender.com/v1/chat` to `shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat` to match the current `build.gradle.kts` default gateway. The release workflow now correctly validates that the release APK embeds the production gateway URL.
+
+**Evidence of the fix (to be verified by running the debug workflow twice):**
+
+- After the stable debug keystore secret `SHYLY_DEBUG_KEYSTORE_BASE64` is provisioned in GitHub Secrets and the updated workflow is triggered, two consecutive debug APK builds should produce identical signing certificates (same SHA-1 and SHA-256). This is the direct fix for the `"App not installed as package conflicts with an existing package."` error, because the APK signature will match any previously installed copy.
+
+**Remaining Stage 2 actions (user to complete):**
+
+2. **Publish stable debug certificate SHA-1/SHA-256 for Firebase.** After the stable debug keystore is in place in GitHub Secrets and the workflow has been run twice to confirm consistent fingerprinting, record the debug certificate's SHA-1 and SHA-256 for Firebase app registration/configuration, without exposing the private key or passwords.
+
+3. **Document `versionCode` progression.** Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data (uninstall erases all app data). Define a bump policy (e.g., increment versionCode on each successful update install). Current `versionCode=1` is static.
+
+4. **Resolve the debug APK gateway strategy for Stage 7.** Options: (a) use `adb reverse tcp:8765 tcp:8765` with a configured local gateway on the device, or (b) deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged. Record the chosen approach and verify it works before Stage 7 device testing.
+
+5. **User will connect a phone via adb and install the APK themselves**; screenshots and device verification will be provided separately.
+
+### Stage 3–5 (chat, voice, orb/UI, memory/actions)
+
+- Verify live Firebase sign-in, streaming, stop/retry/offline, and 401 session expiry on a real device.
+- Verify real speech recognition/TTS, installed English/Hindi/Nepali language/voice availability, microphone permission, pause/resume/repeat/interrupt, audio focus, and foreground-only behavior.
+- After install succeeds, capture screenshots for orb states, light/dark themes, accessibility checks, and the launcher icon.
+- Verify each tool handoff and confirmation dialog on device and record actual outcomes (including alarm saved confirmation by the user).
+- Keep `web_search` unavailable until a genuine server-side provider exists; never add fabricated search results or client-side provider keys.
+
+### Stage 6–8 (tests, device install, CI)
+
+- Run the existing 5 instrumented tests on an emulator/device, especially `RoomMigrationVerificationTest`, and add device evidence for Compose UI/tool flows.
+- Build a debug/device-test artifact that can actually reach a real gateway, install with user approval, and test every feature end-to-end.
+- Update CI for Stage 8 artifact requirements (APK, test reports, and `mapping.txt` only if generated), and report package ID, version, minSdk, targetSdk and certificate fingerprints.
 
 ### Stage 3–5 (chat, voice, orb/UI, memory/actions)
 
