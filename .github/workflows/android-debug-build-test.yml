@@ -74,9 +74,9 @@ jobs:
           APKSIGNER="$BT/apksigner"
           BADGING=$("$AAPT2" dump badging "$APK")
           echo "== Badging (package / SDK / label) =="
-          echo "$BADGING" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^application-label:"
+          echo "$BADGING" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|application-label):"
           echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'"
-          echo "$BADGING" | grep -q "^sdkVersion:'26'"
+          echo "$BADGING" | grep -Eq "^(sdkVersion|minSdkVersion):'26'"
           echo "$BADGING" | grep -q "^targetSdkVersion:'35'"
           echo "== Debug signature =="
           "$APKSIGNER" verify --verbose "$APK"
