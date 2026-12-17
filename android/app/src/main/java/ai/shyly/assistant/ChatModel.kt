@@ -1,35 +1,78 @@
 package ai.shyly.assistant
 
+import android.Manifest
 import android.app.Application
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import ai.shyly.assistant.data.chat.ActionRestorationPolicy
 import ai.shyly.assistant.data.chat.ChatDatabase
 import ai.shyly.assistant.data.chat.ConversationEntity
 import ai.shyly.assistant.data.chat.ConversationRepository
 import ai.shyly.assistant.data.chat.LegacyHistoryMigrator
 import ai.shyly.assistant.data.chat.MigrationResult
+import ai.shyly.assistant.data.chat.RoomActionExecutionRecorder
 import ai.shyly.assistant.data.chat.conversationTitle
+import ai.shyly.assistant.assistant.AssistantUiState
+import ai.shyly.assistant.assistant.GatewayHttpClass
+import ai.shyly.assistant.assistant.OrbEmotion
+import ai.shyly.assistant.assistant.OrbStateResolver
+import ai.shyly.assistant.assistant.StopDisposition
+import ai.shyly.assistant.assistant.TurnExecutionPolicy
+import ai.shyly.assistant.assistant.TurnRetryPolicy
+import ai.shyly.assistant.data.memory.AssistantMemory
 import ai.shyly.assistant.data.personalization.AssistantPersonalization
 import ai.shyly.assistant.data.personalization.accountPreferencesName
 import ai.shyly.assistant.data.personalization.accountStorageSlot
+import ai.shyly.assistant.language.AssistantLanguage
+import ai.shyly.assistant.language.LanguageDetector
+import ai.shyly.assistant.tools.ToolActivity
+import ai.shyly.assistant.tools.ToolCallRequest
+import ai.shyly.assistant.tools.ToolConfirmationCoordinator
+import ai.shyly.assistant.tools.ToolConfirmationDeadlines
+import ai.shyly.assistant.tools.ToolConfirmationRequest
+import ai.shyly.assistant.tools.ToolExecutionPhase
+import ai.shyly.assistant.tools.ToolOutcomeKind
+import ai.shyly.assistant.tools.ToolPipeline
+import ai.shyly.assistant.tools.ToolProtocol
+import ai.shyly.assistant.tools.ToolRegistry
+import ai.shyly.assistant.tools.ToolDependencies
+import ai.shyly.assistant.tools.ToolPermission
+import ai.shyly.assistant.tools.AndroidAppLauncher
+import ai.shyly.assistant.tools.AndroidUrlOpener
+import ai.shyly.assistant.tools.AndroidDialerLauncher
+import ai.shyly.assistant.tools.AndroidAlarmLauncher
+import ai.shyly.assistant.tools.OpenMeteoWeatherClient
+import ai.shyly.assistant.tools.GatewayTranslationClient
+import ai.shyly.assistant.tools.UnavailableWebSearchClient
+import ai.shyly.assistant.voice.VoiceState
 import java.io.IOException
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 
 class ChatModel(app: Application) : AndroidViewModel(app) {
     private var prefs: SharedPreferences = app.getSharedPreferences("chat", 0)
@@ -46,13 +89,45 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     var conversations by mutableStateOf(emptyList<ConversationEntity>()); private set
     var activeConversationId by mutableStateOf<String?>(null); private set
     var messages by mutableStateOf(emptyList<Message>()); private set
-    var assistantPersonalization by mutableStateOf(AssistantPersonalization()); private set
+    internal var assistantPersonalization by mutableStateOf(AssistantPersonalization()); private set
+    internal var assistantMemory by mutableStateOf(AssistantMemory()); private set
+    internal var currentLanguage by mutableStateOf(AssistantLanguage.UNKNOWN); private set
+    internal var uiState by mutableStateOf(AssistantUiState()); private set
+    private var voiceStateForUi = VoiceState.IDLE
+    private var audioLevelForUi = 0f
+    private var voiceErrorForUi = ""
+    private var responseTextForUi = ""
     private var loginCall: Call? = null
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
         .followSslRedirects(false).retryOnConnectionFailure(false).readTimeout(120, TimeUnit.SECONDS).build()
     private val authApi = FirebaseAuthApi(client, BuildConfig.FIREBASE_KEY)
     private var active: Call? = null
+    private var activeTurn: Job? = null
+    private var turnToken = 0L
+    private var toolActivityForUi: ToolActivity? = null
+    // Fast-path cache only. The durable source of truth is the Room
+    // action_executions journal (write-ahead STARTED before every tool run);
+    // this set is rehydrated from it on account load and conversation open so
+    // a process death can no longer erase the "action may have run" record.
+    private val actionRanMessageIds = mutableSetOf<String>()
+    private var activeActionTurnId: String? = null
+    private val toolRegistry = ToolRegistry.production(
+        ToolDependencies(
+            launcher = AndroidAppLauncher(app),
+            urlOpener = AndroidUrlOpener(app),
+            webSearch = UnavailableWebSearchClient(),
+            weather = OpenMeteoWeatherClient(),
+            translation = GatewayTranslationClient(
+                endpoint = BuildConfig.CHAT_URL,
+                tokenProvider = { token.ifBlank { null } },
+                client = client,
+            ),
+            dialer = AndroidDialerLauncher(app),
+            alarm = AndroidAlarmLauncher(app),
+        )
+    )
+    private val confirmationCoordinator = ToolConfirmationCoordinator()
     private var lastPersistedStreamLength = 0
     private var lastPersistedStreamAt = 0L
 
@@ -98,7 +173,13 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             }
             accountId = id
             prefs = accountPreferences
+            actionRanMessageIds.clear()
+            runCatching { withContext(Dispatchers.IO) { repository.actionTurnMessageIds(loaded.active.id) } }
+                .onSuccess { actionRanMessageIds.addAll(it) }
             assistantPersonalization = AssistantPersonalization.decode(accountPreferences.getString(PERSONALIZATION_KEY, null))
+            assistantMemory = AssistantMemory.decode(accountPreferences.getString(MEMORY_KEY, null))
+            currentLanguage = assistantMemory.preferredLanguage()
+            refreshUiState()
             token = idToken
             userEmail = email
             activeConversationId = loaded.active.id
@@ -215,6 +296,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     if (result == null) storageError = "That conversation is no longer available."
                     else { messages = result; storageError = "" }
                 }.onFailure { storageError = "Couldn't open this conversation. Its saved data was left untouched." }
+                // Rehydrate the durable "action may have run" record so a turn
+                // interrupted by process death is never offered a retry that
+                // could repeat a side effect.
+                runCatching { withContext(Dispatchers.IO) { repository.actionTurnMessageIds(id) } }
+                    .onSuccess { turnIds -> if (accountId == owner && activeConversationId == id) actionRanMessageIds.addAll(turnIds) }
             }
         }
     }
@@ -257,7 +343,131 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         loginCall?.cancel(); loginCall = null; signingIn = false
         stop(); token = ""; userEmail = ""; accountId = null; activeConversationId = null
         signedIn = false; messages = emptyList(); conversations = emptyList(); storageError = ""
+        // Do not carry one account's action history into another account.
+        actionRanMessageIds.clear()
+        activeActionTurnId = null
         assistantPersonalization = AssistantPersonalization()
+        assistantMemory = AssistantMemory()
+        currentLanguage = AssistantLanguage.UNKNOWN
+        refreshUiState()
+    }
+
+    /** Called by the voice layer whenever its observable state changes. */
+    internal fun onVoiceUiStateChanged(
+        state: VoiceState,
+        audioLevel: Float,
+        partialTranscript: String = "",
+        voiceError: String = "",
+        responseText: String = "",
+    ) {
+        voiceStateForUi = state
+        audioLevelForUi = audioLevel
+        voiceErrorForUi = voiceError
+        responseTextForUi = responseText
+        // A voice error (including confirmation deadline expiry) must not leave
+        // a stale prompt that could still approve a later action.
+        if (state == VoiceState.ERROR) confirmationCoordinator.invalidatePending()
+        refreshUiState(partialTranscript = partialTranscript)
+    }
+
+    internal fun approveToolConfirmation(requestId: Long) {
+        if (confirmationCoordinator.approve(requestId)) refreshUiState()
+    }
+
+    internal fun denyToolConfirmation(requestId: Long) {
+        if (confirmationCoordinator.deny(requestId)) refreshUiState()
+    }
+
+    private suspend fun awaitToolConfirmation(request: ToolConfirmationRequest): Boolean {
+        val prompt = confirmationCoordinator.begin(request)
+        refreshUiState()
+        return try {
+            confirmationCoordinator.awaitDecision(prompt.id)
+        } finally {
+            confirmationCoordinator.clearIfCurrent(prompt.id)
+            refreshUiState()
+        }
+    }
+
+    /**
+     * Checks whether an Android permission required by a tool is both declared
+     * in the manifest and currently granted at runtime. Failing closed: if the
+     * permission isn't declared or isn't granted, the tool cannot run.
+     *
+     * SET_ALARM is a normal Android permission (protectionLevel=normal), auto-
+     * granted at install time when declared in the manifest. checkSelfPermission
+     * still verifies that declaration, so a missing manifest entry fails closed.
+     */
+    private fun permissionGranted(permission: ToolPermission): Boolean {
+        return when (permission) {
+            ToolPermission.NONE -> true
+            ToolPermission.SET_ALARM -> {
+                ContextCompat.checkSelfPermission(
+                    application,
+                    SET_ALARM_PERMISSION,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+            ToolPermission.MICROPHONE -> {
+                val manifestPermission = Manifest.permission.RECORD_AUDIO
+                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+            }
+            ToolPermission.CALL_PHONE -> {
+                // No production tool uses CALL_PHONE any more (open_dialer uses
+                // ACTION_DIAL and needs no call permission); fail closed if a
+                // tool ever declares it without the manifest permission.
+                val manifestPermission = Manifest.permission.CALL_PHONE
+                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+            }
+            ToolPermission.READ_CONTACTS -> {
+                val manifestPermission = Manifest.permission.READ_CONTACTS
+                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+            }
+            ToolPermission.READ_EXTERNAL_STORAGE -> {
+                val manifestPermission = Manifest.permission.READ_EXTERNAL_STORAGE
+                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+            }
+            ToolPermission.WRITE_EXTERNAL_STORAGE -> {
+                val manifestPermission = Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ContextCompat.checkSelfPermission(application, manifestPermission) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+    }
+
+    internal fun updateAssistantMemory(value: AssistantMemory) {
+        if (!signedIn || accountId == null) return
+        val clean = value.sanitized()
+        assistantMemory = clean
+        prefs.edit().putString(MEMORY_KEY, clean.encode()).apply()
+        // Clearing the preference resets the active language too: detection
+        // on the next send decides again from scratch.
+        currentLanguage = clean.preferredLanguage()
+        refreshUiState()
+    }
+
+    private fun refreshUiState(partialTranscript: String = uiState.partialTranscript) {
+        val last = messages.lastOrNull()
+        val emotion = OrbStateResolver.resolve(
+            voiceState = voiceStateForUi,
+            isStreaming = last?.status == Status.STREAMING,
+            lastMessageNote = last?.note.orEmpty(),
+            lastAssistantText = last?.content.orEmpty(),
+            recentlyCompleted = last?.status == Status.COMPLETE,
+            toolActivity = toolActivityForUi,
+        )
+        uiState = uiState.copy(
+            orbEmotion = emotion,
+            voiceState = voiceStateForUi,
+            audioLevel = audioLevelForUi,
+            partialTranscript = partialTranscript,
+            isStreaming = last?.status == Status.STREAMING,
+            currentLanguage = currentLanguage,
+            preferredLanguage = assistantMemory.preferredLanguage(),
+            toolActivity = toolActivityForUi,
+            pendingConfirmation = confirmationCoordinator.currentPrompt(),
+            // One channel for the UI: a voice error wins over a message note.
+            lastError = voiceErrorForUi.ifBlank { last?.note.orEmpty() },
+            responseText = responseTextForUi,
+        )
     }
 
     fun updateAssistantPersonalization(value: AssistantPersonalization) {
@@ -273,22 +483,67 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         assistantPersonalization = AssistantPersonalization()
     }
 
-    fun send(text: String) {
-        if (text.isBlank() || !signedIn) return
-        requestReply(messages + Message("user", text.trim()))
+    fun send(text: String): Boolean {
+        if (text.isBlank() || !signedIn || active != null || activeTurn?.isActive == true) return false
+        val clean = text.trim()
+        currentLanguage = LanguageDetector.resolvePreferred(
+            preferred = assistantMemory.preferredLanguage(),
+            detected = LanguageDetector.detect(clean),
+        )
+        refreshUiState()
+        return requestReply(messages + Message("user", clean))
     }
 
     fun retry() {
         val failed = messages.lastOrNull() ?: return
-        if (failed.status == Status.INTERRUPTED && messages.getOrNull(messages.lastIndex - 1)?.role == "user") {
+        val previousRole = messages.getOrNull(messages.lastIndex - 1)?.role
+        // Durable-first check: after a process restart the in-memory set is
+        // empty, so consult the journal-derived cache is not enough on its own;
+        // the cache is rehydrated on load/open, and this guard also refuses
+        // when the journal was never consulted for this conversation.
+        if (!TurnRetryPolicy.canRetry(failed.status, previousRole, actionRanMessageIds.contains(failed.id))) return
+        val conversationId = activeConversationId ?: return
+        val owner = accountId ?: return
+        viewModelScope.launch {
+            // Fail closed: if the durable journal cannot be read we cannot prove
+            // no action ran, so no retry is offered. The in-memory set is only a
+            // fast path and is never trusted on its own after a restart.
+            val mayHaveRun = runCatching {
+                withContext(Dispatchers.IO) { repository.turnMayHaveRunAction(conversationId, failed.id) }
+            }.getOrDefault(true)
+            if (mayHaveRun) {
+                actionRanMessageIds += failed.id
+                return@launch
+            }
+            if (accountId != owner || activeConversationId != conversationId) return@launch
+            if (messages.lastOrNull()?.id != failed.id) return@launch
             requestReply(messages.dropLast(1), removeMessageId = failed.id)
         }
     }
 
-    private fun requestReply(history: List<Message>, removeMessageId: String? = null) {
-        val owner = accountId ?: return
-        val conversationId = activeConversationId ?: return
-        if (!signedIn || active != null || BuildConfig.CHAT_URL.isEmpty()) return
+    private data class TurnState(
+        val token: Long,
+        val conversationId: String,
+        val history: List<Message>,
+        val assistantId: String,
+        val guidance: String,
+    )
+
+    private sealed interface RoundResult {
+        /** Gateway returned 401: the session was cleared and the user must sign in again. */
+        object SignedOut : RoundResult
+
+        /** Gateway or transport failed before a usable round completed. */
+        data class Failed(val message: String) : RoundResult
+
+        /** One streamed gateway response completed. Tool outcomes are handled by [runTurn]. */
+        data class Completed(val text: String, val toolCalls: List<ToolCallRequest>) : RoundResult
+    }
+
+    private fun requestReply(history: List<Message>, removeMessageId: String? = null): Boolean {
+        val owner = accountId ?: return false
+        val conversationId = activeConversationId ?: return false
+        if (!signedIn || active != null || activeTurn?.isActive == true || BuildConfig.CHAT_URL.isEmpty()) return false
         val assistant = Message("assistant", "", Status.STREAMING)
         lastPersistedStreamLength = 0
         lastPersistedStreamAt = System.currentTimeMillis()
@@ -297,39 +552,205 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         launchPersistence(snapshot, conversationId, refreshConversations = true) {
             repository.beginTurn(owner, conversationId, history, assistant, removeMessageId)
         }
-        val body = Transcript.request(history, assistantPersonalization.requestGuidance())
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-        val call = client.newCall(Request.Builder().url(BuildConfig.CHAT_URL).post(body)
-            .header("Authorization", "Bearer $token").header("Accept", "application/x-ndjson").build())
-        active = call
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = finish(call, conversationId, e.message ?: "Connection failed")
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    response.use {
-                        if (it.code == 401) {
-                            main.post { if (active === call) { signOut(); loginError = "Session expired. Sign in again." } }
-                            return
-                        }
-                        if (!it.isSuccessful) throw IOException("Gateway returned HTTP ${it.code}")
-                        val source = it.body?.source() ?: throw IOException("Empty response")
-                        readStream(source) { chunk -> main.post {
-                            if (active === call && activeConversationId == conversationId && messages.isNotEmpty()) {
-                                replaceLast(messages.last().copy(content = messages.last().content + chunk))
-                            }
-                        } }
+        val guidance = listOfNotNull(
+            assistantPersonalization.requestGuidance().ifBlank { null },
+            LanguageDetector.replyInstruction(currentLanguage).ifBlank { null },
+            memoryGuidance().ifBlank { null },
+        ).joinToString(" ")
+        val token = ++turnToken
+        val turn = TurnState(token, conversationId, history, assistant.id, guidance)
+        activeTurn = viewModelScope.launch {
+            try {
+                runTurn(turn)
+            } catch (cancelled: CancellationException) {
+                // Cancellation while a tool was running leaves an UNCERTAIN
+                // journal row (recorded by the pipeline); the durable record,
+                // not this in-memory set, protects the turn after restart.
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = if (failure is IOException) {
+                    TurnExecutionPolicy.connectionFailureMessage(failure)
+                } else {
+                    "Something went wrong while answering. Please try again."
+                }
+                failTurn(turn, message)
+            } finally {
+                if (turnToken == token) {
+                    activeTurn = null
+                    active = null
+                    if (toolActivityForUi != null) {
+                        toolActivityForUi = null
+                        refreshUiState()
                     }
-                    finish(call, conversationId, null)
-                } catch (e: Exception) {
-                    finish(call, conversationId, e.message ?: "Invalid gateway response")
                 }
             }
-        })
+        }
+        return true
+    }
+
+    /**
+     * A turn is at most four gateway responses: up to three tool rounds, then a
+     * natural-language answer. Tool protocol rows stay in [protocol] only and
+     * are never shown or persisted.
+     */
+    private suspend fun runTurn(turn: TurnState) {
+        val definitions = toolRegistry.definitions()
+        val tools = definitions.takeIf { it.length() > 0 }
+        activeActionTurnId = turn.assistantId
+        val pipeline = ToolPipeline(
+            registry = toolRegistry,
+            // Step 2: real Android permission wiring. Fail-closed: a tool can
+            // only run when its required Android permission is both declared in
+            // the manifest and currently granted at runtime.
+            hasPermission = { perm -> permissionGranted(perm) },
+            confirm = { request -> awaitToolConfirmation(request) },
+            confirmationTimeoutMs = ToolConfirmationDeadlines.DECISION_WINDOW_MS,
+            // Write-ahead journal: a durable STARTED row is committed before
+            // any tool runs, so process death cannot lose the record.
+            recorder = RoomActionExecutionRecorder(
+                dao = database.actionExecutionDao(),
+                conversationId = { turn.conversationId },
+                turnMessageId = { activeActionTurnId },
+            ),
+        )
+        val protocol = mutableListOf<JSONObject>()
+        while (true) {
+            val body = try {
+                Transcript.request(turn.history, turn.guidance, tools, protocol)
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+            } catch (_: Exception) {
+                failTurn(turn, "This conversation is too long to send safely.")
+                return
+            }
+            when (val round = performRound(turn, body)) {
+                RoundResult.SignedOut -> return
+                is RoundResult.Failed -> { failTurn(turn, round.message); return }
+                is RoundResult.Completed -> {
+                    if (round.toolCalls.isEmpty()) {
+                        completeTurn(turn)
+                        return
+                    }
+                    if (tools == null) {
+                        completeTurn(turn, "I couldn't use that action.")
+                        return
+                    }
+                    if (!pipeline.canExecuteRound()) {
+                        completeTurn(turn, ToolPipeline.ROUND_LIMIT)
+                        return
+                    }
+                    val result = pipeline.execute(round.toolCalls) { activity ->
+                        if (turnToken == turn.token) {
+                            // RUNNING is emitted only after the durable STARTED
+                            // row is written and immediately before execute().
+                            // From this point the side effect may have happened,
+                            // so even a stop() before the outcome returns must
+                            // never make the turn retryable.
+                            if (activity?.phase == ToolExecutionPhase.RUNNING) {
+                                actionRanMessageIds += turn.assistantId
+                            }
+                            toolActivityForUi = activity
+                            refreshUiState()
+                        }
+                    }
+                    if (result.fatalReason != null) {
+                        completeTurn(turn, result.fatalReason)
+                        return
+                    }
+                    // Any outcome that may have run (including UNCERTAIN timeout
+                    // and CANCELLED interruption) makes the turn non-retryable.
+                    if (TurnExecutionPolicy.anyOutcomeMayHaveRun(result)) {
+                        actionRanMessageIds += turn.assistantId
+                    }
+                    // A timeout/cancelled tool may not have finished. Report it
+                    // honestly and stop the turn instead of treating it as done
+                    // or feeding an uncertain result back as a success.
+                    val uncertainMessage = TurnExecutionPolicy.uncertainOutcomeMessage(result)
+                    if (uncertainMessage != null) {
+                        failTurn(turn, uncertainMessage, afterActionMessage = uncertainMessage)
+                        return
+                    }
+                    protocol += ToolProtocol.assistantMessage(round.text, result.outcomes.map { it.call })
+                    for (outcome in result.outcomes) {
+                        protocol += ToolProtocol.toolMessage(outcome.call.id, ToolProtocol.resultText(outcome))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun performRound(turn: TurnState, body: RequestBody): RoundResult {
+        val call = client.newCall(GatewayTransport.postNdjson(BuildConfig.CHAT_URL, token, body))
+        active = call
+        try {
+            val response = withContext(Dispatchers.IO) { call.execute() }
+            response.use {
+                when (TurnExecutionPolicy.classifyHttpStatus(it.code)) {
+                    GatewayHttpClass.SESSION_EXPIRED -> {
+                        main.post {
+                            if (turnToken == turn.token) {
+                                signOut()
+                                loginError = TurnExecutionPolicy.SESSION_EXPIRED_MESSAGE
+                            }
+                        }
+                        return RoundResult.SignedOut
+                    }
+                    GatewayHttpClass.FAILURE -> {
+                        return RoundResult.Failed(TurnExecutionPolicy.gatewayFailureMessage(it.code))
+                    }
+                    GatewayHttpClass.SUCCESS -> Unit
+                }
+                val source = it.body?.source() ?: throw IOException("Empty response")
+                val text = StringBuilder()
+                val toolCalls = mutableListOf<ToolCallRequest>()
+                withContext(Dispatchers.IO) {
+                    readStream(source) { event ->
+                        when (event) {
+                            is GatewayEvent.Delta -> {
+                                text.append(event.text)
+                                val chunk = event.text
+                                main.post { if (isCurrent(turn)) appendToTurn(turn, chunk) }
+                            }
+                            is GatewayEvent.ToolCall -> toolCalls += event.call
+                            GatewayEvent.Done -> Unit
+                        }
+                    }
+                }
+                return RoundResult.Completed(text.toString(), toolCalls)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            // OkHttp reports call.cancel() as an IOException("Canceled"). If the
+            // coroutine itself was cancelled (user pressed Stop), propagate
+            // cancellation instead of turning it into a retryable failure.
+            if (!currentCoroutineContext().isActive) throw CancellationException("Cancelled", failure)
+            return RoundResult.Failed(TurnExecutionPolicy.connectionFailureMessage(failure))
+        } finally {
+            if (active === call) active = null
+        }
+    }
+
+    private fun isCurrent(turn: TurnState): Boolean =
+        turnToken == turn.token && activeConversationId == turn.conversationId &&
+            messages.lastOrNull()?.id == turn.assistantId
+
+    private fun appendToTurn(turn: TurnState, text: String) {
+        if (!isCurrent(turn)) return
+        val last = messages.last()
+        replaceLast(last.copy(content = last.content + text))
+    }
+
+    private fun memoryGuidance(): String {
+        val memory = assistantMemory
+        if (!memory.enabled || memory.facts.isEmpty()) return ""
+        val facts = memory.facts.entries.joinToString("; ") { "${it.key}: ${it.value}" }
+        return "User-approved remembered facts (use only when relevant, do not recite): $facts."
     }
 
     private fun replaceLast(message: Message) {
         if (messages.isEmpty()) return
         messages = messages.dropLast(1) + message
+        refreshUiState()
         val conversationId = activeConversationId ?: return
         val snapshot = messages
         if (message.status == Status.STREAMING) {
@@ -343,23 +764,102 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun finish(call: Call, conversationId: String, error: String?) {
-        main.post {
-            if (active === call && activeConversationId == conversationId && messages.isNotEmpty()) {
-                active = null
-                replaceLast(messages.last().copy(
-                    status = if (error == null) Status.COMPLETE else Status.INTERRUPTED,
-                    note = error.orEmpty(),
-                ))
+    private suspend fun completeTurn(turn: TurnState, appendix: String = "") {
+        postAndAwait {
+            if (!isCurrent(turn)) return@postAndAwait
+            val last = messages.last()
+            val content = if (appendix.isBlank()) last.content else {
+                listOf(last.content, appendix).filter { it.isNotBlank() }.joinToString("\n\n")
+            }
+            toolActivityForUi = null
+            replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
+        }
+    }
+
+    /**
+     * A failure after any action ran is not retryable: retrying could repeat it.
+     * [afterActionMessage] lets uncertain tool outcomes report their own honest
+     * message instead of claiming the connection failed.
+     */
+    private suspend fun failTurn(
+        turn: TurnState,
+        message: String,
+        afterActionMessage: String? = null,
+    ) {
+        postAndAwait {
+            if (!isCurrent(turn)) return@postAndAwait
+            val last = messages.last()
+            toolActivityForUi = null
+            if (actionRanMessageIds.contains(turn.assistantId)) {
+                val suffix = afterActionMessage?.trim()?.ifBlank { null }
+                    ?: TurnExecutionPolicy.LOST_CONNECTION_AFTER_ACTION_MESSAGE
+                val content = listOf(last.content, suffix)
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+                replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
+            } else {
+                replaceLast(last.copy(status = Status.INTERRUPTED, note = message))
+            }
+        }
+    }
+
+    /**
+     * Applies a UI mutation after every delta already posted by the stream
+     * reader, so a final status can never be overwritten by a late chunk.
+     */
+    private suspend fun postAndAwait(block: () -> Unit) {
+        suspendCancellableCoroutine { continuation ->
+            main.post {
+                try {
+                    block()
+                    if (continuation.isActive) continuation.resume(Unit)
+                } catch (failure: Throwable) {
+                    if (continuation.isActive) continuation.resumeWithException(failure)
+                }
             }
         }
     }
 
     fun stop() {
-        val call = active ?: return
+        val call = active
+        val job = activeTurn
+        val wasRunning = call != null || job?.isActive == true
+        // The pipeline reports RUNNING while a tool is in flight. Cancellation
+        // is delivered asynchronously, so mark the turn as may-have-run right
+        // here before the UI decides whether Retry is safe to offer.
+        val actionInFlight = toolActivityForUi?.phase == ToolExecutionPhase.RUNNING
+        turnToken++
         active = null
-        call.cancel()
-        if (messages.isNotEmpty()) replaceLast(messages.last().copy(status = Status.INTERRUPTED, note = ""))
+        activeTurn = null
+        call?.cancel()
+        job?.cancel()
+        confirmationCoordinator.invalidatePending()
+        toolActivityForUi = null
+        // Never rewrite a completed history row just because stop() was called
+        // while idle (openConversation/signOut/createConversation all call it).
+        if (messages.isNotEmpty()) {
+            val last = messages.last()
+            val streaming = last.status == Status.STREAMING
+            if (actionInFlight) actionRanMessageIds += last.id
+            val actionMayHaveRun = actionInFlight || actionRanMessageIds.contains(last.id)
+            when (TurnRetryPolicy.stopDisposition(wasRunning && streaming, actionMayHaveRun)) {
+                StopDisposition.LEAVE_UNCHANGED -> Unit
+                StopDisposition.INTERRUPT -> replaceLast(last.copy(status = Status.INTERRUPTED, note = ""))
+                StopDisposition.COMPLETE_WITH_ACTION_NOTE -> {
+                    // A turn that ran or was running an action must not offer
+                    // Retry, which could repeat the side effect. An in-flight
+                    // action's outcome is unknown, so say so honestly.
+                    val suffix = if (actionInFlight) {
+                        "Stopped while an action was running. It may not have finished, so I won't repeat it automatically."
+                    } else {
+                        "Stopped during an action. Completed actions were not repeated."
+                    }
+                    val content = listOf(last.content, suffix)
+                        .filter { it.isNotBlank() }.joinToString("\n\n")
+                    replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
+                }
+            }
+        }
+        refreshUiState()
     }
 
     private fun launchPersistence(
@@ -410,6 +910,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val ACTIVE_CONVERSATION_KEY = "active_conversation_id"
         const val PERSONALIZATION_KEY = "assistant_personalization_v1"
+        const val MEMORY_KEY = "assistant_memory_v1"
+        const val SET_ALARM_PERMISSION = "com.android.alarm.permission.SET_ALARM"
         fun recoveryKey(conversationId: String) = "room_recovery_$conversationId"
     }
 }

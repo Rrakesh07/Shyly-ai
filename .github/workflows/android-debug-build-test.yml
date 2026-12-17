@@ -1,0 +1,92 @@
+name: Android debug build and unit tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug-build-test:
+    name: JVM unit tests and debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+
+      - name: Check Firebase public client key secret
+        env:
+          SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
+        run: |
+          set -euo pipefail
+          # The key is embedded as BuildConfig.FIREBASE_KEY; never print it.
+          test -n "$SHYLY_FIREBASE_CLIENT_KEY" || {
+            echo "Missing repository secret SHYLY_FIREBASE_CLIENT_KEY; a debug APK without it cannot sign in."
+            exit 1
+          }
+          echo "SHYLY_FIREBASE_CLIENT_KEY secret is present."
+
+      - name: Run Android JVM unit tests
+        working-directory: android
+        env:
+          SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Upload JVM unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shyly-ai-debug-unit-test-reports
+          path: |
+            android/app/build/reports/tests
+            android/app/build/test-results
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Build debug APK
+        working-directory: android
+        env:
+          SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Verify debug APK and stage artifact
+        working-directory: android
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || { echo "FAIL: expected debug APK not found at $APK"; exit 1; }
+          BT=$(find "$ANDROID_HOME/build-tools" -name aapt2 -printf '%h\n' | head -1)
+          AAPT2="$BT/aapt2"
+          APKSIGNER="$BT/apksigner"
+          BADGING=$("$AAPT2" dump badging "$APK")
+          echo "== Badging (package / SDK / label) =="
+          echo "$BADGING" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^application-label:"
+          echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'"
+          echo "$BADGING" | grep -q "^sdkVersion:'26'"
+          echo "$BADGING" | grep -q "^targetSdkVersion:'35'"
+          echo "== Debug signature =="
+          "$APKSIGNER" verify --verbose "$APK"
+          cp "$APK" "$RUNNER_TEMP/shyly-ai-debug.apk"
+          echo "Debug APK verified."
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shyly-ai-debug-apk
+          path: ${{ runner.temp }}/shyly-ai-debug.apk
+          if-no-files-found: error
+          retention-days: 30
