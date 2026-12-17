@@ -167,14 +167,21 @@ The differing certificates confirm that each fresh CI runner is generating its o
 
 ## Stage 2–8 blockers and follow-up notes
 
-### Stage 2 (install/signing, architecture, security)
+### Stage 2 (install/signing, architecture, security) — user approved
 
-1. **Reuse the existing release keystore; do not create a new key without asking.** GitHub secret names `SHYLY_KEYSTORE_BASE64`, `SHYLY_KEY_ALIAS`, `SHYLY_KEY_PASSWORD`, and `SHYLY_STORE_PASSWORD` are present, and `.github/workflows/release.yml` already restores and verifies a release keystore. Keep that secret-backed release key for release signing; only update the stale gateway check in item 4.
-2. Provision **one stable debug keystore** separately for CI debug builds and store it only in GitHub Secrets (never committed), or otherwise designate a single stable debug signing identity with user approval. Restore it in the debug workflow, configure the `debug` signing config, and verify the same certificate on every run.
-3. Publish the stable debug certificate **SHA-1 and SHA-256** for Firebase registration without exposing the private key or passwords.
-4. Decide and document `versionCode` progression. Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data.
-5. Fix `.github/workflows/release.yml`'s stale gateway check and stale `SHYLY_CHAT_URL` documentation; keep release signing secret-backed and do not create tags/releases without user instruction.
-6. Resolve the debug APK gateway strategy for Stage 7: either use `adb reverse tcp:8765 tcp:8765` with a configured local gateway or deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged.
+User has approved:
+- Reuse the existing release keystore stored in GitHub Secrets (`SHYLY_KEYSTORE_BASE64`, `SHYLY_KEY_ALIAS`, `SHYLY_KEY_PASSWORD`, `SHYLY_STORE_PASSWORD`); do not create a new key without further instruction.
+- Provision one stable debug keystore in GitHub Secrets for CI debug builds (never committed), or otherwise designate a single stable debug signing identity with user approval.
+
+Remaining Stage 2 actions:
+
+1. **Provision stable debug keystore in GitHub Secrets.** Store a single base64-encoded debug keystore + alias + store/key passwords only in GitHub Secrets (never committed). Restore it in the debug workflow, configure the `debug` signing config, and verify the same certificate fingerprint on every run. This eliminates the per-run signing identity mismatch that causes the `"App not installed as package conflicts with an existing package."` error.
+2. **Publish stable debug certificate SHA-1/SHA-256 for Firebase.** After the stable debug keystore is in place, record its SHA-1 and SHA-256 for Firebase app registration/configuration, without exposing the private key or passwords.
+3. **Document `versionCode` progression.** Check the phone's currently installed version/certificate before the next install attempt; warn the user before any action that erases app data (uninstall erases all app data). Define a bump policy (e.g., increment versionCode on each successful update install).
+4. **Fix `.github/workflows/release.yml`'s stale gateway check and stale `SHYLY_CHAT_URL` documentation.** The release workflow still references `shyly-ai-1.onrender.com/v1/chat` while the current `build.gradle.kts` uses `https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat`. Update the workflow check to match the current production gateway; do not create tags/releases without user instruction.
+5. **Resolve the debug APK gateway strategy for Stage 7.** Options: (a) use `adb reverse tcp:8765 tcp:8765` with a configured local gateway on the device, or (b) deliberately point the device-test build at the existing production gateway while keeping network security/intents unchanged. Record the chosen approach and verify it works before Stage 7 device testing.
+
+User will connect a phone via adb and install the APK themselves; screenshots and device verification will be provided separately.
 
 ### Stage 3–5 (chat, voice, orb/UI, memory/actions)
 
