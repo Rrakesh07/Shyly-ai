@@ -1,6 +1,5 @@
 package ai.shyly.assistant.tools
 
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okio.Buffer
@@ -8,8 +7,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.InetSocketAddress
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class TranslationToolTest {
@@ -131,24 +128,22 @@ class TranslationToolTest {
 
     @Test
     fun gatewayClientParsesNdjsonGatewayResponse() {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat") { ex ->
-            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+        val response = "{\"type\":\"delta\",\"text\":\"{\\\"translatedText\\\":\\\"नमस्ते\\\",\\\"detectedSourceLanguage\\\":\\\"en\\\"}\"}\n{\"type\":\"done\"}\n"
+        TestHttpServer { request ->
             // Request should go to configured endpoint with auth header; body should contain the text.
-            assertTrue(ex.requestHeaders.getFirst("Authorization") == "Bearer test-token")
-            assertTrue(body.contains("Hello"))
-            assertFalse(body.contains("test-token")) // token must not be in body
-            val response = "{\"type\":\"delta\",\"text\":\"{\\\"translatedText\\\":\\\"नमस्ते\\\",\\\"detectedSourceLanguage\\\":\\\"en\\\"}\"}\n{\"type\":\"done\"}\n"
-            val bytes = response.toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/x-ndjson")
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        server.executor = Executors.newSingleThreadExecutor()
-        server.start()
-        try {
+            assertEquals("POST", request.method)
+            assertEquals("/v1/chat", request.path)
+            assertEquals("Bearer test-token", request.headers["authorization"])
+            assertTrue(request.bodyText.contains("Hello"))
+            assertFalse(request.bodyText.contains("test-token")) // token must not be in body
+            TestHttpResponse(
+                status = 200,
+                headers = mapOf("Content-Type" to "application/x-ndjson"),
+                body = response.toByteArray(),
+            )
+        }.use { server ->
             val client = GatewayTranslationClient(
-                endpoint = "http://127.0.0.1:${server.address.port}/v1/chat",
+                endpoint = "http://127.0.0.1:${server.port}/v1/chat",
                 tokenProvider = { "test-token" },
                 client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build(),
             )
@@ -156,24 +151,16 @@ class TranslationToolTest {
             assertEquals("नमस्ते", result.translatedText)
             assertEquals("en", result.detectedSourceLanguage)
             assertEquals("ne", result.targetLanguage)
-        } finally {
-            server.stop(0)
         }
     }
 
     @Test
     fun gatewayClientMapsHttpFailureWithoutLeakingBody() {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat") { ex ->
-            val bytes = "secret-body".toByteArray()
-            ex.sendResponseHeaders(500, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        server.executor = Executors.newSingleThreadExecutor()
-        server.start()
-        try {
+        TestHttpServer {
+            TestHttpResponse(status = 500, body = "secret-body".toByteArray())
+        }.use { server ->
             val client = GatewayTranslationClient(
-                endpoint = "http://127.0.0.1:${server.address.port}/v1/chat",
+                endpoint = "http://127.0.0.1:${server.port}/v1/chat",
                 tokenProvider = { "test-token" },
                 client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build(),
             )
@@ -181,32 +168,22 @@ class TranslationToolTest {
             assertTrue(err is IllegalStateException)
             assertFalse(err!!.message!!.contains("secret-body"))
             assertTrue(err.message!!.contains("temporarily unavailable", ignoreCase = true))
-        } finally {
-            server.stop(0)
         }
     }
 
     @Test
     fun gatewayClientParsesPlainTextFallback() {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat") { ex ->
-            val response = "{\"type\":\"delta\",\"text\":\"Bonjour\"}\n{\"type\":\"done\"}\n"
-            val bytes = response.toByteArray()
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        server.executor = Executors.newSingleThreadExecutor()
-        server.start()
-        try {
+        val response = "{\"type\":\"delta\",\"text\":\"Bonjour\"}\n{\"type\":\"done\"}\n"
+        TestHttpServer {
+            TestHttpResponse(status = 200, body = response.toByteArray())
+        }.use { server ->
             val client = GatewayTranslationClient(
-                endpoint = "http://127.0.0.1:${server.address.port}/v1/chat",
+                endpoint = "http://127.0.0.1:${server.port}/v1/chat",
                 tokenProvider = { "test-token" },
                 client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build(),
             )
             val result = client.translate("Hello", "en", "ne").getOrThrow()
             assertEquals("Bonjour", result.translatedText)
-        } finally {
-            server.stop(0)
         }
     }
 
