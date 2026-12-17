@@ -69,15 +69,36 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK" || { echo "FAIL: expected debug APK not found at $APK"; exit 1; }
-          BT=$(find "$ANDROID_HOME/build-tools" -name aapt2 -printf '%h\n' | head -1)
-          AAPT2="$BT/aapt2"
-          APKSIGNER="$BT/apksigner"
-          BADGING=$("$AAPT2" dump badging "$APK")
-          echo "== Badging (package / SDK / label) =="
-          echo "$BADGING" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|application-label):"
-          echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'"
-          echo "$BADGING" | grep -Eq "^(sdkVersion|minSdkVersion):'26'"
-          echo "$BADGING" | grep -q "^targetSdkVersion:'35'"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -perm -u+x | sort -V | tail -1)
+          test -x "$APKSIGNER" || { echo "FAIL: apksigner not found under $ANDROID_HOME/build-tools"; exit 1; }
+          APKSIGNALYZER=$(find "$ANDROID_HOME" -type f -name apkanalyzer -perm -u+x 2>/dev/null | sort -V | tail -1 || true)
+
+          if [ -n "$APKSIGNALYZER" ]; then
+            echo "== Manifest verification with apkanalyzer =="
+            echo "Using: $APKSIGNALYZER"
+            APP_ID=$("$APKSIGNALYZER" manifest application-id "$APK")
+            MIN_SDK=$("$APKSIGNALYZER" manifest min-sdk "$APK")
+            TARGET_SDK=$("$APKSIGNALYZER" manifest target-sdk "$APK")
+            VERSION_NAME=$("$APKSIGNALYZER" manifest version-name "$APK")
+            echo "package=$APP_ID"
+            echo "minSdk=$MIN_SDK"
+            echo "targetSdk=$TARGET_SDK"
+            echo "versionName=$VERSION_NAME"
+            test "$APP_ID" = "ai.shyly.assistant" || { echo "FAIL: unexpected package $APP_ID"; exit 1; }
+            test "$MIN_SDK" = "26" || { echo "FAIL: unexpected minSdk $MIN_SDK"; exit 1; }
+            test "$TARGET_SDK" = "35" || { echo "FAIL: unexpected targetSdk $TARGET_SDK"; exit 1; }
+          else
+            echo "== Manifest verification with aapt2 dump badging (apkanalyzer not found) =="
+            AAPT2=$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 -perm -u+x | sort -V | tail -1)
+            test -x "$AAPT2" || { echo "FAIL: aapt2 not found under $ANDROID_HOME/build-tools"; exit 1; }
+            BADGING=$("$AAPT2" dump badging "$APK")
+            echo "$BADGING" | grep -E "^(package|sdkVersion|minSdkVersion|targetSdkVersion|application-label):"
+            echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'"
+            echo "$BADGING" | grep -Eq "^(sdkVersion|minSdkVersion):'26'"
+            echo "$BADGING" | grep -q "^targetSdkVersion:'35'"
+          fi
+
           echo "== Debug signature =="
           "$APKSIGNER" verify --verbose "$APK"
           cp "$APK" "$RUNNER_TEMP/shyly-ai-debug.apk"
