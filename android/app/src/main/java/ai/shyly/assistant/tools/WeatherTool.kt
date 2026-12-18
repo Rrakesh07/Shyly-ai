@@ -35,10 +35,11 @@ internal class WeatherTool(private val client: WeatherClient) : AssistantTool {
             return ToolResult.Failure("City name contains unsupported characters.")
         }
 
-        val forecastDays = (args.integer("forecastDays") ?: 0L).toInt()
-        if (forecastDays !in 0..MAX_FORECAST_DAYS) {
+        val forecastDaysValue = args.integer("forecastDays") ?: 0L
+        if (forecastDaysValue !in 0L..MAX_FORECAST_DAYS.toLong()) {
             return ToolResult.Failure("forecastDays must be between 0 and $MAX_FORECAST_DAYS.")
         }
+        val forecastDays = forecastDaysValue.toInt()
 
         val result = withContext(Dispatchers.IO) { client.getWeather(city, forecastDays) }
         val report = result.getOrElse { err ->

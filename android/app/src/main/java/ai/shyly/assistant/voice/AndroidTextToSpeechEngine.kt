@@ -74,13 +74,28 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         val tts = engine ?: return
         if (chunkIndex !in chunks.indices) { complete(); return }
         val chunk = chunks[chunkIndex]
-        val voice = tts.voices.firstOrNull { it.name == preferredVoiceName }
-            ?: tts.voices.firstOrNull { voice -> preferredLanguageTag.isNotBlank() &&
-                voice.locale.toLanguageTag().equals(preferredLanguageTag, ignoreCase = true) }
-            ?: tts.voices.firstOrNull { voice ->
-                voice.locale.toLanguageTag().equals(Locale.getDefault().toLanguageTag(), ignoreCase = true)
-            }
-        if (voice != null) tts.voice = voice
+        val installedVoices = tts.voices.orEmpty().map { voice ->
+            VoiceChoice(voice.name, voice.locale.toLanguageTag(), "${voice.locale.displayName} · ${voice.name}") to voice
+        }
+        val selected = SpeechLanguageMatcher.selectVoice(
+            voices = installedVoices.map { it.first },
+            preferredName = preferredVoiceName,
+            preferredLanguageTag = preferredLanguageTag,
+            defaultLanguageTag = Locale.getDefault().toLanguageTag(),
+        )
+        val chosenVoice = selected?.let { choice ->
+            installedVoices.firstOrNull {
+                it.first.name == choice.name && it.first.languageTag == choice.languageTag
+            }?.second
+        }
+        if (chosenVoice != null) {
+            tts.voice = chosenVoice
+        } else if (installedVoices.isEmpty()) {
+            // Some engines expose no voice list. Let the engine's language API
+            // select the closest installed voice rather than keeping a voice
+            // chosen for an earlier message.
+            tts.language = Locale.getDefault()
+        }
         tts.setSpeechRate(speechRate)
         currentUtteranceId = UUID.randomUUID().toString()
         if (!resuming) charOffset = 0
@@ -88,7 +103,20 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         val spoken = chunk.substring(chunkStartOffset)
         if (spoken.isBlank()) { chunkIndex++; charOffset = 0; speakCurrentChunk(resuming = false); return }
         val result = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, currentUtteranceId)
-        if (result == TextToSpeech.ERROR) currentListener?.onError("The selected voice couldn't start. Try another voice.")
+        if (result == TextToSpeech.ERROR) {
+            failCurrent("The selected voice couldn't start. Try another voice.")
+        }
+    }
+
+    /**
+     * Clears the engine's playback state and audio focus before reporting an
+     * error. Leaving the listener or focus request behind after a failed
+     * utterance would make the next speak/stop operate on stale state.
+     */
+    private fun failCurrent(message: String) {
+        val listener = currentListener
+        stop()
+        listener?.onError(message)
     }
 
     override fun pause(): Boolean {
@@ -101,7 +129,12 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
 
     override fun resume(): Boolean {
         if (!ready || !paused || currentListener == null) return false
-        if (!requestFocus()) { currentListener?.onInterrupted(); return false }
+        if (!requestFocus()) {
+            val listener = currentListener
+            stop()
+            listener?.onInterrupted()
+            return false
+        }
         paused = false
         speakCurrentChunk(resuming = true)
         return true
@@ -139,7 +172,9 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
             if (chunkIndex < chunks.size) speakCurrentChunk(resuming = false) else complete()
         } }
         override fun onError(utteranceId: String) { mainHandler.post {
-            if (utteranceId == currentUtteranceId && !paused) currentListener?.onError("Text-to-speech stopped unexpectedly.")
+            if (utteranceId == currentUtteranceId && !paused) {
+                failCurrent("Text-to-speech stopped unexpectedly.")
+            }
         } }
         override fun onError(utteranceId: String, errorCode: Int) { onError(utteranceId) }
         override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) { mainHandler.post {
@@ -208,10 +243,9 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
                 .setOnAudioFocusChangeListener { change ->
                     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                         if (!paused) {
-                            paused = true
-                            engine?.stop()
-                            abandonFocus()
-                            currentListener?.onInterrupted()
+                            val listener = currentListener
+                            stop()
+                            listener?.onInterrupted()
                         }
                     }
                 }

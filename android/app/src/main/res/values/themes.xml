@@ -4,7 +4,6 @@
         <item name="android:colorAccent">#5475FF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#F5F6FF</item>
-        <item name="android:windowLightNavigationBar">true</item>
     </style>
 
     <style name="Theme.Shyly.Splash" parent="Theme.SplashScreen">

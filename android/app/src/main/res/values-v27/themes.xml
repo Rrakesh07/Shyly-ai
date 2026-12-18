@@ -1,0 +1,10 @@
+<resources>
+    <!-- windowLightNavigationBar was added in API 27; keep the minSdk 26 base theme free of it. -->
+    <style name="Theme.Shyly" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#5475FF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F5F6FF</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

@@ -54,7 +54,6 @@ jobs:
       - name: Build signed release APK
         working-directory: android
         env:
-          SHYLY_CHAT_URL: ${{ secrets.SHYLY_CHAT_URL }}
           SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
           SHYLY_KEYSTORE_PATH: ${{ runner.temp }}/shyly-release.jks
           SHYLY_KEY_ALIAS: ${{ secrets.SHYLY_KEY_ALIAS }}

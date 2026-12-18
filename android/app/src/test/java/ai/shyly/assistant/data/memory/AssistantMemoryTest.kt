@@ -59,6 +59,17 @@ class AssistantMemoryTest {
     }
 
     @Test
+    fun disabledMemoryIgnoresStoredLanguagePreference() {
+        val disabled = AssistantMemory(
+            enabled = false,
+            preferredLanguageTag = "hi",
+            facts = mapOf("City" to "Kathmandu"),
+        )
+        assertEquals(AssistantLanguage.UNKNOWN, disabled.preferredLanguage())
+        assertEquals(AssistantLanguage.HINDI, disabled.copy(enabled = true).preferredLanguage())
+    }
+
+    @Test
     fun withFactAddsEditsRenamesAndRemovesWithoutSilentDuplicates() {
         val initial = AssistantMemory(enabled = true)
         val added = initial.withFact(" City ", " Kathmandu ")

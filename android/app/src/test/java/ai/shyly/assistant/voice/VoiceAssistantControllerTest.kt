@@ -83,6 +83,31 @@ class VoiceAssistantControllerTest {
         assertEquals(VoiceState.IDLE, controller.state)
     }
 
+    @Test fun repeatWhileSpeakingOrPausedRestartsFromTheBeginning() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello there")
+        assertEquals(1, output.speechCount)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+
+        controller.playResponse()
+        assertEquals(2, output.speechCount)
+        assertEquals("Hello there", output.lastText)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+
+        controller.pauseSpeech()
+        assertEquals(VoiceState.PAUSED, controller.state)
+        controller.playResponse()
+        assertEquals(3, output.speechCount)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        // Restarting must not rely on the paused-output resume path.
+        assertEquals(0, output.resumeCount)
+    }
+
     @Test fun hostPauseCancelsCaptureAndReleaseDestroysBothServices() {
         val speech = FakeSpeech()
         val output = FakeOutput()

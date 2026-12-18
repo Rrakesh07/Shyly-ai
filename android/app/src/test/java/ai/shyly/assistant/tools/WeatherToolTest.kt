@@ -76,6 +76,20 @@ class WeatherToolTest {
     }
 
     @Test
+    fun oversizedForecastDaysLongRejectedWithoutNarrowingOverflow() = runBlocking {
+        val client = FakeWeatherClient(Result.success(sampleReport()))
+        val tool = WeatherTool(client)
+        // 2^32 would narrow to 0 if converted before range validation.
+        val result = tool.execute(ToolArguments(mapOf(
+            "city" to ToolValue.Text("Kathmandu"),
+            "forecastDays" to ToolValue.Whole(4_294_967_296L),
+        )))
+        assertTrue(result is ToolResult.Failure)
+        assertTrue((result as ToolResult.Failure).message.contains("forecastDays"))
+        assertTrue(client.calls.isEmpty())
+    }
+
+    @Test
     fun emptyCityRejected() = runBlocking {
         val tool = WeatherTool(FakeWeatherClient())
         val result = tool.execute(ToolArguments(mapOf("city" to ToolValue.Text("  "))))

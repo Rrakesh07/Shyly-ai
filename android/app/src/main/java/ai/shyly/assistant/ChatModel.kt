@@ -179,16 +179,17 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             assistantPersonalization = AssistantPersonalization.decode(accountPreferences.getString(PERSONALIZATION_KEY, null))
             assistantMemory = AssistantMemory.decode(accountPreferences.getString(MEMORY_KEY, null))
             currentLanguage = assistantMemory.preferredLanguage()
-            refreshUiState()
             token = idToken
             userEmail = email
             activeConversationId = loaded.active.id
             messages = loaded.messages
             conversations = loaded.conversations
             storageError = loaded.notice
+            loginError = ""
             prefs.edit().putString(ACTIVE_CONVERSATION_KEY, loaded.active.id).apply()
             signingIn = false
             signedIn = true
+            refreshUiState()
         }
     }
 
@@ -277,6 +278,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         conversations = listOf(item) + conversations
         prefs.edit().putString(ACTIVE_CONVERSATION_KEY, id).apply()
         storageError = ""
+        responseTextForUi = ""
+        refreshUiState()
         launchPersistence(emptyList(), id, refreshConversations = true) { repository.createConversation(owner, id, now) }
         return id
     }
@@ -287,6 +290,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         stop()
         activeConversationId = id
         messages = emptyList()
+        // A repeat control must not replay the previous conversation's reply.
+        responseTextForUi = ""
+        refreshUiState()
         prefs.edit().putString(ACTIVE_CONVERSATION_KEY, id).apply()
         viewModelScope.launch {
             persistenceMutex.withLock {
@@ -349,7 +355,15 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         assistantPersonalization = AssistantPersonalization()
         assistantMemory = AssistantMemory()
         currentLanguage = AssistantLanguage.UNKNOWN
-        refreshUiState()
+        // Do not leave a previous account's or voice session's UI state behind:
+        // the voice Compose effect may leave composition before reporting idle.
+        voiceStateForUi = VoiceState.IDLE
+        audioLevelForUi = 0f
+        voiceErrorForUi = ""
+        responseTextForUi = ""
+        toolActivityForUi = null
+        confirmationCoordinator.invalidatePending()
+        refreshUiState(partialTranscript = "")
     }
 
     /** Called by the voice layer whenever its observable state changes. */
@@ -548,7 +562,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val assistant = Message("assistant", "", Status.STREAMING)
         lastPersistedStreamLength = 0
         lastPersistedStreamAt = System.currentTimeMillis()
+        // A new turn supersedes any previous spoken reply: hide the old Repeat
+        // control immediately, including when this is a voice-submitted turn
+        // (the voice layer repopulates responseText when it starts speaking).
+        responseTextForUi = ""
         messages = history + assistant
+        refreshUiState()
         val snapshot = messages
         launchPersistence(snapshot, conversationId, refreshConversations = true) {
             repository.beginTurn(owner, conversationId, history, assistant, removeMessageId)

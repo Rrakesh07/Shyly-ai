@@ -83,6 +83,19 @@ class WebSearchToolTest {
     }
 
     @Test
+    fun oversizedLimitLongIsClampedBeforeNarrowing() = runBlocking {
+        val client = FakeWebSearchClient()
+        val tool = WebSearchTool(client)
+        // 2^32 would narrow to 0 and then clamp to 1 if converted first.
+        val result = tool.execute(ToolArguments(mapOf(
+            "query" to ToolValue.Text("test"),
+            "limit" to ToolValue.Whole(4_294_967_296L),
+        )))
+        assertTrue(result is ToolResult.Success)
+        assertEquals(listOf(5), client.limits)
+    }
+
+    @Test
     fun unconfiguredProviderReturnsHonestFailure() = runBlocking {
         val tool = WebSearchTool(UnavailableWebSearchClient())
         val result = tool.execute(ToolArguments(mapOf("query" to ToolValue.Text("test"))))

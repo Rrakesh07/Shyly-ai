@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SHYLY_DEBUG_KEYSTORE_BASE64" || {
-            echo "Missing repository secret SHYLY_DEBUG_KEYSTORE_BASE64; debug signing will use AGP auto-generated key."
+            echo "Missing repository secret SHYLY_DEBUG_KEYSTORE_BASE64; cannot use stable debug signing."
             exit 1
           }
           umask 077
@@ -84,6 +84,8 @@ jobs:
           SHYLY_DEBUG_KEY_ALIAS: ${{ secrets.SHYLY_DEBUG_KEY_ALIAS }}
           SHYLY_DEBUG_STORE_PASSWORD: ${{ secrets.SHYLY_DEBUG_STORE_PASSWORD }}
           SHYLY_DEBUG_KEY_PASSWORD: ${{ secrets.SHYLY_DEBUG_KEY_PASSWORD }}
+          # The downloadable CI debug APK must be able to reach the live backend.
+          SHYLY_DEBUG_CHAT_URL: https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat
         run: ./gradlew --no-daemon -PSHYLY_DEBUG_KEYSTORE_PATH=${{ runner.temp }}/shyly-debug.keystore :app:assembleDebug
 
       - name: Verify debug APK and stage artifact
@@ -98,6 +100,18 @@ jobs:
 
           echo "== Debug signature =="
           "$APKSIGNER" verify --verbose "$APK"
+
+          rm -rf "$RUNNER_TEMP/debug-apk" && mkdir -p "$RUNNER_TEMP/debug-apk"
+          unzip -oq "$APK" 'classes*.dex' -d "$RUNNER_TEMP/debug-apk"
+          DEX_FILES=$(find "$RUNNER_TEMP/debug-apk" -name 'classes*.dex')
+          test -n "$DEX_FILES" || { echo "FAIL: no dex files extracted from APK"; exit 1; }
+          grep -aq 'shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat' $DEX_FILES \
+            || { echo "FAIL: live gateway URL not embedded in debug APK"; exit 1; }
+          if grep -aq '127.0.0.1:8765' $DEX_FILES; then
+            echo "FAIL: localhost gateway URL embedded in debug APK"; exit 1
+          fi
+          echo "Debug APK targets the production HTTPS gateway."
+
           cp "$APK" "$RUNNER_TEMP/shyly-ai-debug.apk"
           echo "Debug APK verified."
 

@@ -34,10 +34,14 @@ internal class AlarmTool(private val launcher: AlarmLauncher) : AssistantTool {
     override val riskLevel = ToolRiskLevel.LOW_RISK
 
     override suspend fun execute(args: ToolArguments): ToolResult {
-        val hour = args.integer("hour")?.toInt() ?: return ToolResult.Failure("Missing required argument: hour")
-        val minute = args.integer("minute")?.toInt() ?: return ToolResult.Failure("Missing required argument: minute")
-        if (hour !in 0..23) return ToolResult.Failure("Hour must be between 0 and 23.")
-        if (minute !in 0..59) return ToolResult.Failure("Minute must be between 0 and 59.")
+        val hourValue = args.integer("hour") ?: return ToolResult.Failure("Missing required argument: hour")
+        val minuteValue = args.integer("minute") ?: return ToolResult.Failure("Missing required argument: minute")
+        // Validate in Long before narrowing: a huge JSON integer would wrap
+        // through Long.toInt() and could pass a post-conversion range check.
+        if (hourValue !in 0L..23L) return ToolResult.Failure("Hour must be between 0 and 23.")
+        if (minuteValue !in 0L..59L) return ToolResult.Failure("Minute must be between 0 and 59.")
+        val hour = hourValue.toInt()
+        val minute = minuteValue.toInt()
         val label = args.text("label")?.trim()?.takeIf { it.isNotBlank() }
         if (label != null && label.length > 100) return ToolResult.Failure("Alarm label is too long.")
 

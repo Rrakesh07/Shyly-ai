@@ -32,7 +32,8 @@ internal class WebSearchTool(private val client: WebSearchClient) : AssistantToo
         val query = args.text("query")?.trim().orEmpty()
         if (query.isBlank()) return ToolResult.Failure("Search query cannot be empty.")
         if (query.length > 300) return ToolResult.Failure("Search query is too long.")
-        val limit = (args.integer("limit")?.toInt() ?: 5).coerceIn(1, 5)
+        val limitValue = args.integer("limit") ?: 5L
+        val limit = limitValue.coerceIn(1L, 5L).toInt()
 
         val result = withContext(Dispatchers.IO) { client.search(query, limit) }
         val items = result.getOrElse { err ->

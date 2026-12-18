@@ -90,6 +90,7 @@ import ai.shyly.assistant.ui.components.ShylySheet
 import ai.shyly.assistant.ui.orb.ShylyOrb
 import ai.shyly.assistant.ui.orb.orbStatusText
 import ai.shyly.assistant.ui.settings.AppearanceDialog
+import ai.shyly.assistant.voice.SpeechLanguageMatcher
 import ai.shyly.assistant.voice.VoiceAssistantController
 import ai.shyly.assistant.voice.VoiceSettings
 import ai.shyly.assistant.voice.VoiceState
@@ -333,6 +334,13 @@ internal fun AssistantScreen(
                     if (uiState.responseText.isNotBlank()) {
                         OutlinedButton(onClick = voiceController::playResponse) { Text("Repeat") }
                     }
+                }
+            } else if (uiState.voiceState == VoiceState.IDLE && uiState.responseText.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    OutlinedButton(onClick = voiceController::playResponse) { Text("Repeat last reply") }
                 }
             }
             if (uiState.voiceState == VoiceState.LISTENING) {
@@ -726,6 +734,22 @@ private fun VoiceSettingsSheet(
         }
     }
     val voices = controller.availableVoices
+    val awaitingLanguages = controller.supportedLanguages
+    val selectedLanguageLabel = languages.firstOrNull { it.first == preferences.languageTag }?.second
+        ?: preferences.languageTag.ifBlank { "Device default" }
+    val ttsSupported = SpeechLanguageMatcher.isLanguageSupported(
+        preferences.languageTag,
+        voices.map { it.languageTag },
+    )
+    val recognitionReported = awaitingLanguages.isNotEmpty()
+    val recognitionSupported = SpeechLanguageMatcher.isLanguageSupported(
+        preferences.languageTag,
+        awaitingLanguages,
+    )
+    val selectedVoice = voices.firstOrNull { it.name == preferences.voiceName }
+    val voiceLanguageMismatch = selectedVoice != null && preferences.languageTag.isNotBlank() &&
+        !SpeechLanguageMatcher.matchesLanguage(selectedVoice.languageTag, preferences.languageTag)
+    val installedVoiceLanguages = voices.map { it.languageTag }.distinct().sorted()
     ShylySheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -733,23 +757,84 @@ private fun VoiceSettingsSheet(
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
             Text(
-                "SHYLY speaks and listens in English, Hindi and Nepali when your device's speech engine provides them. If a language isn't installed, SHYLY uses the device default voice and tells you.",
+                "SHYLY speaks and listens in English, Hindi and Nepali when your device's speech engine provides them. If a language isn't installed for speech output, SHYLY uses the device default voice and reports the gap below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(14.dp))
             ExposedDropdownMenuBox(expanded = languageExpanded, onExpandedChange = { languageExpanded = it }) {
                 OutlinedTextField(
-                    value = languages.firstOrNull { it.first == preferences.languageTag }?.second ?: preferences.languageTag.ifBlank { "Device default" },
+                    value = selectedLanguageLabel,
                     onValueChange = {}, readOnly = true, label = { Text("Speech language") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(languageExpanded) },
                     modifier = Modifier.fillMaxWidth().menuAnchor(),
                 )
                 ExposedDropdownMenu(expanded = languageExpanded, onDismissRequest = { languageExpanded = false }) {
                     languages.forEach { (tag, label) -> DropdownMenuItem(text = { Text(label) }, onClick = {
-                        onChanged(preferences.copy(languageTag = tag)); languageExpanded = false
+                        // A voice chosen for another language must not silently
+                        // override the newly selected speech language.
+                        val keepVoice = selectedVoice != null &&
+                            (tag.isBlank() || SpeechLanguageMatcher.matchesLanguage(selectedVoice.languageTag, tag))
+                        onChanged(preferences.copy(
+                            languageTag = tag,
+                            voiceName = if (keepVoice) preferences.voiceName else "",
+                        ))
+                        languageExpanded = false
                     }) }
                 }
+            }
+            if (preferences.languageTag.isNotBlank()) {
+                if (!ttsSupported) {
+                    Text(
+                        "Text-to-speech gap: no installed voice matches $selectedLanguageLabel. SHYLY will use the system default voice.",
+                        Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (recognitionReported && !recognitionSupported) {
+                    Text(
+                        "Speech recognition gap: this device did not report support for $selectedLanguageLabel. Voice input may fail or use another language.",
+                        Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (recognitionReported) {
+                val shown = awaitingLanguages.take(12).joinToString(", ")
+                val extra = if (awaitingLanguages.size > 12) " +${awaitingLanguages.size - 12} more" else ""
+                Text(
+                    "Device-reported recognition languages: $shown$extra",
+                    Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "This device did not report its speech recognition languages.",
+                    Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (installedVoiceLanguages.isNotEmpty()) {
+                val shown = installedVoiceLanguages.take(12).joinToString(", ")
+                val extra = if (installedVoiceLanguages.size > 12) " +${installedVoiceLanguages.size - 12} more" else ""
+                Text(
+                    "Installed text-to-speech voice languages: $shown$extra",
+                    Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (voiceLanguageMismatch) {
+                Text(
+                    "The selected voice (${selectedVoice.languageTag}) overrides the chosen speech language. Select System voice to follow the language selection.",
+                    Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.height(14.dp))
             Text("Speech rate · ${"%.1f".format(preferences.speechRate)}×")
@@ -758,7 +843,7 @@ private fun VoiceSettingsSheet(
                 Spacer(Modifier.height(6.dp))
                 ExposedDropdownMenuBox(expanded = voiceExpanded, onExpandedChange = { voiceExpanded = it }) {
                     OutlinedTextField(
-                        value = voices.firstOrNull { it.name == preferences.voiceName }?.label ?: "System voice",
+                        value = selectedVoice?.label ?: "System voice",
                         onValueChange = {}, readOnly = true, label = { Text("Text-to-speech voice") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(voiceExpanded) },
                         modifier = Modifier.fillMaxWidth().menuAnchor(),

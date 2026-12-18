@@ -331,9 +331,17 @@ internal class VoiceAssistantController(
         }
     }
 
+    /**
+     * Replays the last spoken reply from the beginning. "Repeat" must work
+     * both after playback finished and while an utterance is playing or paused
+     * (the previous implementation only handled idle/paused and silently did
+     * nothing while speaking).
+     */
     fun playResponse() {
-        if (state == VoiceState.IDLE && responseText.isNotBlank() && ttsReady) speakResponse(responseText)
-        else if (state == VoiceState.PAUSED) resumeSpeech()
+        if (responseText.isBlank() || !ttsReady) return
+        if (state == VoiceState.IDLE || state == VoiceState.SPEAKING || state == VoiceState.PAUSED) {
+            speakResponse(responseText)
+        }
     }
 
     fun stopSpeech() {

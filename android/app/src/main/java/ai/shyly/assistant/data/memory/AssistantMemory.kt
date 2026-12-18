@@ -16,7 +16,8 @@ internal data class AssistantMemory(
     val preferredLanguageTag: String = "",
     val facts: Map<String, String> = emptyMap(),
 ) {
-    fun preferredLanguage(): AssistantLanguage = AssistantLanguage.fromTag(preferredLanguageTag)
+    fun preferredLanguage(): AssistantLanguage =
+        if (enabled) AssistantLanguage.fromTag(preferredLanguageTag) else AssistantLanguage.UNKNOWN
 
     fun sanitized(): AssistantMemory = copy(
         preferredLanguageTag = AssistantLanguage.fromTag(preferredLanguageTag).tag,

@@ -65,6 +65,25 @@ class AlarmToolTest {
     }
 
     @Test
+    fun oversizedHoursAndMinutesRejectedWithoutNarrowingOverflow() = runBlocking {
+        val launcher = FakeAlarmLauncher()
+        val tool = AlarmTool(launcher)
+        // 2^32 narrows to 0 and 2^32 + 30 narrows to 30 if converted before
+        // validation; both must be rejected as out-of-range values.
+        val hugeHour = tool.execute(ToolArguments(mapOf(
+            "hour" to ToolValue.Whole(4_294_967_296L),
+            "minute" to ToolValue.Whole(30),
+        )))
+        assertTrue(hugeHour is ToolResult.Failure)
+        val hugeMinute = tool.execute(ToolArguments(mapOf(
+            "hour" to ToolValue.Whole(7),
+            "minute" to ToolValue.Whole(4_294_967_326L),
+        )))
+        assertTrue(hugeMinute is ToolResult.Failure)
+        assertTrue(launcher.opened.isEmpty())
+    }
+
+    @Test
     fun missingClockHandlerFails() = runBlocking {
         val launcher = FakeAlarmLauncher(canOpen = false)
         val tool = AlarmTool(launcher)

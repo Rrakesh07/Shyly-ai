@@ -37,8 +37,10 @@ internal class FakeWebSearchClient(
     private val result: Result<List<WebSearchClient.SearchResult>> = Result.success(emptyList()),
 ) : WebSearchClient {
     var queries = mutableListOf<String>()
+    var limits = mutableListOf<Int>()
     override fun search(query: String, limit: Int): Result<List<WebSearchClient.SearchResult>> {
         queries += query
+        limits += limit
         return result
     }
 }
