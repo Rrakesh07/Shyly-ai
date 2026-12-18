@@ -6,7 +6,7 @@
 - **Untouched `main` baseline:** `b279f5c072c8d540b7f4c6feb4e7fb773e951ef5`
 - **Original Stage 1 audited commit:** `343cb060494896790930f8e6518c4cdac70f836b`
 - **Specification:** `docs/SHYLY_SPEC.md`
-- **Current tree audited:** branch `shyly-ai-completion` at `2292a82` plus the Stage 3–6 working-tree changes committed together with this report. Exact final commit and CI evidence are recorded in the tables below; see `git log` for the latest commits.
+- **Code commit audited and verified by CI:** `67714c2b63eed2c53cdec4f1a7beedc065264321` on `shyly-ai-completion`; the docs-only audit-evidence commit follows it (see `git log`).
 
 ## Status definitions
 
@@ -31,7 +31,7 @@ No product behavior is marked **COMPLETE** merely because source code exists. In
 | Local debug build (`:app:assembleDebug`) | **PASS** — `android/app/build/outputs/apk/debug/app-debug.apk` produced with `SHYLY_DEBUG_CHAT_URL` set to the production gateway |
 | Gateway offline tests (`cd gateway && npm test`) | **PASS** — 15 tests, 15 pass, 0 failures, 0 skipped |
 | Deployed gateway health (`https://shyly-ai-gateway-rakesh-2027.onrender.com/healthz`) | **PASS** — HTTP 200, body `{"status":"ok"}` (health endpoint only; no live sign-in/provider chat verified) |
-| GitHub Actions debug workflow on current changes | **PENDING** — see "CI signing verification" below (filled in once the two consecutive runs complete) |
+| GitHub Actions debug workflow on current changes | **PASS** — two consecutive runs (`50209913575`, `50209925474`) on commit `67714c2` succeeded; both produced bit-identical debug APKs signed with the same stable certificate (see CI signing verification) |
 | Real device / emulator verification | **NOT TESTED** — no attached device, no emulator system image, no `/dev/kvm`; bundled `adb` is x86 and fails on this arm64 host |
 | Release build/signing workflow | **NOT TESTED** — not run by instruction (no releases or tags); local release build also lacks protected signing/Firebase secrets |
 
@@ -119,17 +119,28 @@ Confirmed issues from the original audit:
 
 ## CI signing verification
 
-(Filled in after the two consecutive manual `Android debug build and unit tests` runs on `shyly-ai-completion` following the Stage 2–6 commit.)
+Two consecutive manual `Android debug build and unit tests` runs were dispatched on `shyly-ai-completion` after commit `67714c2`. On 2026-12-18, the first two dispatch attempts (`50209660800`, `50209669493`) failed in the "Restore stable debug keystore from secret" step because the existing `SHYLY_DEBUG_STORE_PASSWORD` secret resolved to an empty value (the other debug secrets were present). The four debug-only keystore secrets were rotated together to a fresh, consistent keystore (`SHYLY_DEBUG_KEYSTORE_BASE64`, `SHYLY_DEBUG_KEY_ALIAS`, `SHYLY_DEBUG_STORE_PASSWORD`, `SHYLY_DEBUG_KEY_PASSWORD`; no keystore or password is committed). No successful CI run had used the previous debug keystore secret. The next two runs succeeded:
 
 | Item | Run 1 | Run 2 |
 |---|---|---|
-| Run ID | PENDING | PENDING |
-| Commit | PENDING | PENDING |
-| Result | PENDING | PENDING |
-| Artifact APK SHA-256 | PENDING | PENDING |
-| Certificate DN | PENDING | PENDING |
-| Certificate SHA-1 | PENDING | PENDING |
-| Certificate SHA-256 | PENDING | PENDING |
+| Run ID | `50209913575` | `50209925474` |
+| URL | <https://github.com/Rrakesh07/Shyly-ai/actions/runs/50209913575> | <https://github.com/Rrakesh07/Shyly-ai/actions/runs/50209925474> |
+| Commit | `67714c2b63eed2c53cdec4f1a7beedc065264321` | `67714c2b63eed2c53cdec4f1a7beedc065264321` |
+| Result | success | success |
+| Artifact APK SHA-256 | `7a20d69eaa2cec4006597f0dde7af802917d4f3fe627990682871811b44b2bf4` | `7a20d69eaa2cec4006597f0dde7af802917d4f3fe627990682871811b44b2bf4` |
+| Certificate DN | `CN=SHYLY AI Debug, OU=Debug, O=SHYLY AI, C=US` | `CN=SHYLY AI Debug, OU=Debug, O=SHYLY AI, C=US` |
+| Certificate SHA-1 | `8e0676b32942d5fad299a4296ca6dd12aa44232d` | `8e0676b32942d5fad299a4296ca6dd12aa44232d` |
+| Certificate SHA-256 | `b7f638ecefd3442dca17a7b51ddea220b0cc17256cb8df0e0d568b494a85a39a` | `b7f638ecefd3442dca17a7b51ddea220b0cc17256cb8df0e0d568b494a85a39a` |
+
+Both downloaded APKs were inspected locally: package `ai.shyly.assistant`, `versionCode=1`, `versionName=1.0`, label `SHYLY AI`, targetSdk 35 (minSdk 26), v2 signature verifies, `allowBackup=false`, `usesCleartextTraffic=false`, adaptive icon `ic_launcher.xml` contains `background`/`foreground`/`monochrome`, logo drawables and `res/mipmap-anydpi-v26/ic_launcher.xml` are packaged, dex contains the production gateway and not `127.0.0.1:8765`, and each downloaded unit-test-report artifact contains 32 XML files / 285 tests with 0 failures/errors/skipped. The CI workflow also ran `:app:testDebugUnitTest`, `apksigner verify`, and the dex gateway assertions.
+
+**Stable debug certificate for Firebase registration (public fingerprints only):**
+
+- DN: `CN=SHYLY AI Debug, OU=Debug, O=SHYLY AI, C=US`
+- SHA-1: `8E:06:76:B3:29:42:D5:FA:D2:99:A4:29:6C:A6:DD:12:AA:44:23:2D`
+- SHA-256: `B7:F6:38:EC:EF:D3:44:2D:CA:17:A7:B5:1D:DE:A2:20:B0:CC:17:25:6C:B8:DF:0E:0D:56:8B:49:4A:85:A3:9A`
+
+This debug certificate is for debug/CI installs only and must not be used for production release signing.
 
 ## Feature audit
 
@@ -138,13 +149,13 @@ Confirmed issues from the original audit:
 | ID | Requirement | Status | Evidence and proof | Gap / blocker |
 |---|---|---|---|---|
 | I1 | Install/update APK over an existing `ai.shyly.assistant` install | **PARTIAL** | Original user-reported conflict was consistent with the proven per-run debug certificate mismatch. Stable CI debug signing is implemented and the debug workflow verifies the signature. | No device is attached; actual update install over the phone's existing package is **UNVERIFIED**. The phone's currently installed certificate/version is unknown. Uninstalling would erase app data and requires explicit user approval first. |
-| I2 | Stable debug signing identity across CI runs | **UNVERIFIED** | `.github/workflows/android-debug-build-test.yml` restores a fixed debug keystore from secrets and `build.gradle.kts` uses it when `SHYLY_DEBUG_KEYSTORE_PATH` is supplied. | Pending two consecutive CI runs with identical fingerprint proof (see CI table). |
+| I2 | Stable debug signing identity across CI runs | **COMPLETE** (CI debug scope) | Two consecutive workflow runs (`50209913575`, `50209925474`) on commit `67714c2` produced bit-identical APKs (`7a20d69e…`) signed by the same v2 certificate (SHA-256 `b7f638ec…`); debug workflow restores a fixed keystore from secrets and `build.gradle.kts` uses it only when `SHYLY_DEBUG_KEYSTORE_PATH` is supplied. | Local developer builds still use AGP's per-user debug key by design; only CI debug APKs share the stable identity. On-device update over the existing phone install remains untested (I1). |
 | I3 | `versionCode` / upgrade compatibility | **PARTIAL** | Defaults are `versionCode=1`, `versionName=1.0`; `SHYLY_VERSION_CODE` and `SHYLY_VERSION_NAME` Gradle properties now allow explicit overrides. | Default remains static at `1`; the phone's installed version is unknown; bump policy not automated. |
 | I4 | Release signing/build workflow | **UNVERIFIED** | Release signing guard and release gateway assertion fixed; `.github/workflows/release.yml` builds signed release APK only on manual dispatch or `v*` tags (publish only on tags). GitHub release secrets are present. | No release build was run (releases/tags were out of scope for this task); release APK signing, dex check, credential scan, and runtime behavior are unverified. |
 | I5 | Original adaptive launcher icon with monochrome layer | **COMPLETE** (packaged scope) | `res/mipmap-anydpi-v26/ic_launcher.xml` declares `background`, `foreground`, `monochrome`; manifest `icon` and `roundIcon` reference it; local debug APK contains the adaptive icon and both logo drawables. | On-device visual appearance is tracked separately in I6/U5. |
 | I6 | On-device launcher displays new logo | **UNVERIFIED** | Icon resources are packaged in the APK. | No device install or screenshot possible. Old launcher icons may be from a previously installed package or launcher cache until a successful update is observed. |
-| I7 | Debug APK can reach a real gateway for device testing | **PARTIAL** | `SHYLY_DEBUG_CHAT_URL` lets the debug build target the production HTTPS gateway; CI debug workflow sets it to the production gateway and asserts the dex contains it and not localhost. Production `/healthz` returned HTTP 200. | No app-to-gateway streaming conversation from a device or host was run; release debug-key and Firebase-token acceptance by the live gateway is unverified. Local default debug builds still point at `127.0.0.1:8765` (requires `adb reverse` + local gateway). |
-| I8 | CI debug APK + unit report artifacts | **UNVERIFIED** | Debug workflow uploads `shyly-ai-debug-apk` and `shyly-ai-debug-unit-test-reports`; verification step checks signature and gateway URL. | Pending verification on the two new CI runs (artifact presence, test counts, APK inspection). No `mapping.txt` exists for non-minified debug builds; release artifact/mapping not built. |
+| I7 | Debug APK can reach a real gateway for device testing | **PARTIAL** | `SHYLY_DEBUG_CHAT_URL` lets the debug build target the production HTTPS gateway; both CI debug APKs embed the production gateway in dex and contain no `127.0.0.1:8765`; production `/healthz` returned HTTP 200. | No app-to-gateway streaming conversation from a device or host was run; live Firebase token acceptance by the gateway is unverified. Local default debug builds still point at `127.0.0.1:8765` (requires `adb reverse` + local gateway). |
+| I8 | CI debug APK + unit report artifacts | **COMPLETE** (debug scope) | Runs `50209913575` and `50209925474` succeeded; `shyly-ai-debug-apk` and `shyly-ai-debug-unit-test-reports` were downloaded from both; each APK SHA-256 `7a20d69eaa2cec4006597f0dde7af802917d4f3fe627990682871811b44b2bf4` verified, each report set has 32 XML / 285 passing tests. | No `mapping.txt` exists for non-minified debug builds; release artifact/mapping and release workflow artifacts are not built (I4). |
 
 ### Chat, authentication, and history
 
@@ -208,7 +219,7 @@ Confirmed issues from the original audit:
 | S1 | Android manifest/network security baseline | **COMPLETE** (scoped) | `AndroidManifestPolicyTest` 3/3 passes; APK manifest has `allowBackup=false`, `usesCleartextTraffic=false`, no `CALL_PHONE`/storage/`QUERY_ALL_PACKAGES`; debug cleartext allowlist is only `127.0.0.1`. | Runtime device behavior remains Stage 7. |
 | S2 | Gateway contract and security behavior (offline tests) | **COMPLETE** (scoped) | `cd gateway && npm test`: 15/15 pass (Firebase JWT verification, streaming deltas, cancellation, upstream errors, request validation, rate limiting, fail-closed tool protocol). | Does not prove live provider chat works end-to-end. |
 | S3 | Deployed gateway health and live end-to-end chat | **PARTIAL** | Production `GET /healthz` returned HTTP 200 `{"status":"ok"}` on 2026-12-18; production URL configured in release default and CI debug override. | No live Firebase ID token/provider stream/auth-expiry/cancel conversation executed; live gateway behavior unverified. |
-| S4 | Secrets handling and repository hygiene | **PARTIAL** | `.gitignore` excludes keystores/PEM/Google config and `.kotlin/`; `git ls-files` has no keystore/secret files; workflows pass signing/Firebase values from GitHub Secrets; stale `SHYLY_CHAT_URL` removed from `release.yml`/README; unused GitHub secret `SHYLY_CHAT_URL` still exists but is not referenced by workflows. | Not an exhaustive Git history scan; debug/release signing verification pending; release workflow unrun. |
+| S4 | Secrets handling and repository hygiene | **PARTIAL** | `.gitignore` excludes keystores/PEM/Google config and `.kotlin/`; `git ls-files` has no keystore/secret files; workflows pass signing/Firebase values from GitHub Secrets; debug keystore secrets rotated to a consistent set and verified by two successful CI runs (values never printed/committed); stale `SHYLY_CHAT_URL` removed from `release.yml`/README; unused GitHub secret `SHYLY_CHAT_URL` still exists but is not referenced by workflows. | Not an exhaustive Git history scan; release signing workflow unrun. |
 | S5 | No hardcoded/fake AI or search data in production code | **COMPLETE** (scoped) | Source review: chat/translation/weather clients call real endpoints; `UnavailableWebSearchClient` fails explicitly; no hardcoded assistant reply payloads or sample production data found. Test doubles live only under `src/test`. | Scoped to reviewed source; does not verify live AI provider responses. |
 
 ### Test coverage inventory
@@ -232,7 +243,7 @@ Confirmed issues from the original audit:
    - Memory add/view/edit/delete/delete-all persistence across relaunch and sign-out/sign-in.
 2. **Run the 5 instrumented tests** on a device/emulator (`./gradlew :app:connectedDebugAndroidTest`), especially Room migration 1→2 and Compose stop/partial behavior.
 3. **Live gateway E2E** with a valid Firebase user ID token and provider stream: verify `/v1/chat` accepts the token, streams text, cancels on disconnect, and handles tool rounds/errors. `/healthz` alone is not E2E proof.
-4. **CI signing stability proof**: complete the two consecutive debug workflow runs and confirm identical certificate SHA-256 across their APKs; record the stable debug certificate SHA-1/SHA-256 for Firebase registration, without exposing private keys/passwords.
+4. **Register and use the stable debug certificate**: CI debug signing is now proven stable (two identical runs; SHA-1 `8E:06:76:B3:29:42:D5:FA:D2:99:A4:29:6C:A6:DD:12:AA:44:23:2D`, SHA-256 `B7:F6:38:EC:EF:D3:44:2D:CA:17:A7:B5:1D:DE:A2:20:B0:CC:17:25:6C:B8:DF:0E:0D:56:8B:49:4A:85:A3:9A`). Register this debug fingerprint in Firebase only if Firebase app registration requires it. The phone's installed certificate is still unknown; if the installed app was signed by a different key (old per-run debug run or a release key), an update over it will still fail and uninstalling would erase app data — confirm with the user first.
 5. **`versionCode`**: bump above the version currently installed on the phone before distributing an update; default is still `1`.
 6. **Release workflow (Stage 8)**: not executed by instruction (no releases/tags). Before publishing a release, run a non-tag manual dispatch or verify `release.yml` in a safe branch context, confirm signed release APK passes its dex/signature/credential checks, and record package, version, minSdk, targetSdk, certificate fingerprints, and whether `mapping.txt` exists (release build has no minification configured, so likely none).
 7. **`web_search` provider** remains **MISSING** until a genuine server-side provider is selected, configured with server-side keys, and covered by gateway/tool tests. Do not substitute fabricated results or put provider keys in the client.
