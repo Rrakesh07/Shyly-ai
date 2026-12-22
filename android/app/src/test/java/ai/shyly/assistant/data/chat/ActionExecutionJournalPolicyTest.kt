@@ -63,4 +63,22 @@ class ActionExecutionJournalPolicyTest {
     fun unknownStatusBlocksRetryConservatively() {
         assertFalse(ActionRestorationPolicy.mayRetry(listOf(record("FUTURE_STATUS"))))
     }
+
+    @Test
+    fun onlyOldTerminalReadOnlyRowsArePruned() {
+        val now = 100L * 24 * 60 * 60 * 1000
+        val old = now - JournalRetentionPolicy.READ_ONLY_RETENTION_MS - 1
+        val recent = now - 1000
+        assertTrue(JournalRetentionPolicy.shouldPrune("get_weather", "COMPLETED", old, now))
+        assertTrue(JournalRetentionPolicy.shouldPrune("translate_text", "FAILED", old, now))
+        assertTrue(JournalRetentionPolicy.shouldPrune("web_search", "COMPLETED", old, now))
+        // Recent read-only rows stay.
+        assertFalse(JournalRetentionPolicy.shouldPrune("get_weather", "COMPLETED", recent, now))
+        // Uncertain rows are never pruned by age.
+        assertFalse(JournalRetentionPolicy.shouldPrune("get_weather", "STARTED", old, now))
+        assertFalse(JournalRetentionPolicy.shouldPrune("get_weather", "TIMEOUT", old, now))
+        // Side-effecting rows are the no-repeat record: never age-pruned.
+        assertFalse(JournalRetentionPolicy.shouldPrune("set_alarm", "COMPLETED", old, now))
+        assertFalse(JournalRetentionPolicy.shouldPrune("launch_app", "FAILED", old, now))
+    }
 }

@@ -15,13 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ai.shyly.assistant.ui.theme.ShylyPalette
 
 @Composable
 fun ShylyBackdrop(content: @Composable BoxScope.() -> Unit) {
-    val dark = MaterialTheme.colorScheme.background.red < 0.25f
+    // Same dark heuristic as GlassPanel so surfaces flip together.
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.3f
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Glow(
             modifier = Modifier.align(Alignment.TopEnd).offset(x = 106.dp, y = (-104).dp).size(288.dp),

@@ -19,6 +19,10 @@ class LegacyHistoryMigrator(private val database: ChatDatabase) {
         val legacyConversationId = "legacy-${accountId.take(24)}"
         if (wasMarked && (decoded.isEmpty() || preferences.getBoolean("legacy_chat_deleted", false) ||
                 database.chatDao().conversation(accountId, legacyConversationId) != null)) {
+            // DATA-2 cleanup for installs migrated before the legacy copy was
+            // removed: the verified Room copy (or the user's deletion) is the
+            // record now, so the plaintext legacy transcript must not linger.
+            if (preferences.contains("history")) preferences.edit().remove("history").commit()
             return MigrationResult.AlreadyComplete
         }
         val now = System.currentTimeMillis()
@@ -66,7 +70,10 @@ class LegacyHistoryMigrator(private val database: ChatDatabase) {
         }
 
         if (!verified) return MigrationResult.Failed("Chat history verification did not match. The original copy was kept.")
-        if (!preferences.edit().putBoolean(marker, true).commit()) {
+        // Verified in Room: remove the legacy plaintext copy in the same
+        // durable edit that records the migration (DATA-2), so deleting the
+        // imported conversation later cannot leave the transcript behind.
+        if (!preferences.edit().putBoolean(marker, true).remove("history").commit()) {
             return MigrationResult.Failed("Chat history was copied, but its migration marker could not be saved. The original copy was kept.")
         }
         return MigrationResult.Migrated(conversationId, stableMessages.size)

@@ -71,6 +71,17 @@ class SpeechLanguageMatcherTest {
         )
     }
 
+    @Test fun settingsOnlyOfferAssistantLanguages() {
+        assertEquals(listOf("", "en", "hi", "ne"), SpeechLanguageMatcher.assistantLanguageTags())
+        assertTrue(SpeechLanguageMatcher.isAssistantLanguageTag(""))
+        assertTrue(SpeechLanguageMatcher.isAssistantLanguageTag("ne-NP"))
+        assertFalse(SpeechLanguageMatcher.isAssistantLanguageTag("fr-FR"))
+        assertEquals(
+            listOf("en-gb-1", "en-us-1", "hi-in-1", "ne-np-1"),
+            SpeechLanguageMatcher.assistantVoices(voices).map { it.name },
+        )
+    }
+
     @Test fun missingLanguageFallsBackToDeviceDefaultThenNull() {
         assertEquals(
             "en-us-1",

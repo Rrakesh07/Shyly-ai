@@ -4,7 +4,6 @@ import ai.shyly.assistant.language.AssistantLanguage
 import ai.shyly.assistant.tools.PendingToolConfirmation
 import ai.shyly.assistant.tools.ToolActivity
 import ai.shyly.assistant.tools.ToolExecutionPhase
-import ai.shyly.assistant.tools.ToolResult
 import ai.shyly.assistant.voice.VoiceState
 
 /**
@@ -36,7 +35,6 @@ internal data class AssistantUiState(
     val isStreaming: Boolean = false,
     val currentLanguage: AssistantLanguage = AssistantLanguage.UNKNOWN,
     val preferredLanguage: AssistantLanguage = AssistantLanguage.UNKNOWN,
-    val pendingToolResult: ToolResult? = null,
     /** Set only while a registered capability is genuinely awaiting confirmation or running. */
     val toolActivity: ToolActivity? = null,
     /** Explicit user decision state for a real confirmation-required tool call. */
@@ -63,16 +61,42 @@ internal object OrbStateResolver {
         recentlyCompleted: Boolean,
         toolActivity: ToolActivity? = null,
     ): OrbEmotion = when {
-        voiceState == VoiceState.ERROR -> OrbEmotion.ERROR
         voiceState == VoiceState.LISTENING -> OrbEmotion.LISTENING
         toolActivity?.phase == ToolExecutionPhase.RUNNING -> OrbEmotion.ACTING
+        // A live turn outranks a stale voice error from an earlier turn, so
+        // a typed question after a recognition failure shows THINKING (and
+        // its spoken reply SPEAKING), not the old ERROR for the whole turn.
         voiceState == VoiceState.PROCESSING || isStreaming -> OrbEmotion.THINKING
         voiceState == VoiceState.SPEAKING || voiceState == VoiceState.PAUSED -> OrbEmotion.SPEAKING
+        voiceState == VoiceState.ERROR -> OrbEmotion.ERROR
         lastMessageNote.isNotBlank() && !isStreaming -> OrbEmotion.ERROR
         recentlyCompleted && looksHappy(lastAssistantText) -> OrbEmotion.HAPPY
         recentlyCompleted && looksApologetic(lastAssistantText) -> OrbEmotion.SAD
         recentlyCompleted && looksConfused(lastAssistantText) -> OrbEmotion.CONFUSED
         else -> OrbEmotion.IDLE
+    }
+
+    /** How long a completion emotion (happy/sad/confused/note-error) is shown. */
+    const val EXPRESSIVE_WINDOW_MS = 6_000L
+
+    /**
+     * Completion emotions belong to the assistant's just-finished reply:
+     * they must not trigger on the user's own message, nor linger forever
+     * when an old conversation is opened. [expired] is tracked by the UI
+     * from the moment completion was observed (or immediately for a reply
+     * that was already old when first seen). A live voice ERROR is never
+     * suppressed here; it is cleared by the next turn instead.
+     */
+    fun suppressStaleEmotion(
+        emotion: OrbEmotion,
+        voiceState: VoiceState,
+        lastMessageRole: String?,
+        expired: Boolean,
+    ): OrbEmotion = when {
+        emotion == OrbEmotion.HAPPY || emotion == OrbEmotion.SAD || emotion == OrbEmotion.CONFUSED ->
+            if (lastMessageRole != "assistant" || expired) OrbEmotion.IDLE else emotion
+        emotion == OrbEmotion.ERROR && voiceState != VoiceState.ERROR && expired -> OrbEmotion.IDLE
+        else -> emotion
     }
 
     /** Status line shown beneath the orb while an action is genuinely running. */

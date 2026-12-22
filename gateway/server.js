@@ -43,10 +43,14 @@ export function configuration(env) {
     FIREBASE_PROJECT_ID: firebaseProjectId } = env;
   let url;
   try { url = new URL(raw); } catch { /* reject without logging the value */ }
-  if (!url || url.protocol !== 'https:' ||
-      url.username || url.password || url.search || url.hash || !/^[\x21-\x7e]{1,4096}$/.test(key ?? '') || !/^[\w./:-]{1,200}$/.test(model ?? '') ||
-      !/^[a-z0-9-]{6,63}$/.test(firebaseProjectId ?? '')) {
-    throw new Error('Set SHYLY_UPSTREAM_URL (full HTTPS chat completions endpoint), SHYLY_UPSTREAM_KEY, SHYLY_UPSTREAM_MODEL and FIREBASE_PROJECT_ID.');
+  const invalid = [];
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) invalid.push('SHYLY_UPSTREAM_URL');
+  if (!/^[\x21-\x7e]{1,4096}$/.test(key ?? '')) invalid.push('SHYLY_UPSTREAM_KEY');
+  if (!/^[\w./:-]{1,200}$/.test(model ?? '')) invalid.push('SHYLY_UPSTREAM_MODEL');
+  if (!/^[a-z0-9-]{6,63}$/.test(firebaseProjectId ?? '')) invalid.push('FIREBASE_PROJECT_ID');
+  if (invalid.length) {
+    // Names only, never values, so the deploy log is self-diagnosing.
+    throw new Error(`Missing or invalid gateway configuration: ${invalid.join(', ')}. Set SHYLY_UPSTREAM_URL (full HTTPS chat completions endpoint), SHYLY_UPSTREAM_KEY, SHYLY_UPSTREAM_MODEL and FIREBASE_PROJECT_ID.`);
   }
   return { url: url.href, key, model, firebaseProjectId };
 }
@@ -309,6 +313,14 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
+      // Health checks must not depend on the Host header: Render, load
+      // balancers and local probes may use localhost, an internal IP or the
+      // service subdomain. The response reveals nothing beyond liveness.
+      if (req.method === 'GET' && req.url === HEALTH_PATH) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ status: 'ok' }) + '\n');
+        return;
+      }
       const address = server.address();
       const authority = `${address.address.includes(':') ? `[${address.address}]` : address.address}:${address.port}`;
       const publicHost = process.env.RENDER_EXTERNAL_HOSTNAME;
@@ -316,11 +328,6 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
       if (req.headersDistinct.host?.length !== 1 || !allowedHosts.has(req.headers.host) ||
           (req.headers.origin !== undefined && req.headers.origin !== `http://${authority}` &&
             (!publicHost || req.headers.origin !== `https://${publicHost}`))) throw new Failure(403, 'Forbidden.');
-      if (req.method === 'GET' && req.url === HEALTH_PATH) {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.end(JSON.stringify({ status: 'ok' }) + '\n');
-        return;
-      }
       if (req.url !== '/v1/chat') throw new Failure(404, 'Not found.');
       if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new Failure(405, 'POST required.'); }
       if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '') || req.headers['content-encoding']) throw new Failure(415, 'Expected uncompressed JSON.');
@@ -388,6 +395,13 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { host, port } = listenOptions();
-  createGateway(configuration(process.env)).listen(port, host, () =>
+  const server = createGateway(configuration(process.env));
+  server.listen(port, host, () =>
     console.log(`Gateway listening on ${host.includes(':') ? `[${host}]` : host}:${port}`));
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.once(signal, () => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 10000).unref();
+    });
+  }
 }

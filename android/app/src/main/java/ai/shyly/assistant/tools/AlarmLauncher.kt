@@ -28,7 +28,7 @@ internal class AndroidAlarmLauncher(private val context: Context) : AlarmLaunche
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
-            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             if (!label.isNullOrBlank()) {
                 putExtra(AlarmClock.EXTRA_MESSAGE, label)
             }

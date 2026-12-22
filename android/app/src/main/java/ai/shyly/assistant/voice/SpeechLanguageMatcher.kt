@@ -24,6 +24,20 @@ internal object SpeechLanguageMatcher {
         return requestedPrimary.isNotEmpty() && primaryLanguage(candidate) == requestedPrimary
     }
 
+    /** Primary languages SHYLY can converse in; settings never offer others. */
+    val assistantPrimaryLanguages = listOf("en", "hi", "ne")
+
+    /** True for blank (Auto/device default) or an English/Hindi/Nepali tag. */
+    fun isAssistantLanguageTag(tag: String): Boolean =
+        tag.isBlank() || primaryLanguage(tag) in assistantPrimaryLanguages
+
+    /** Selectable speech languages: Auto plus English, Hindi and Nepali. */
+    fun assistantLanguageTags(): List<String> = listOf("") + assistantPrimaryLanguages
+
+    /** Voices the settings UI may offer: English/Hindi/Nepali only. */
+    fun assistantVoices(voices: List<VoiceChoice>): List<VoiceChoice> =
+        voices.filter { primaryLanguage(it.languageTag) in assistantPrimaryLanguages }
+
     /** True for a blank selection (device default) or when any reported tag matches. */
     fun isLanguageSupported(requestedTag: String, supportedTags: Collection<String>): Boolean =
         requestedTag.isBlank() || supportedTags.any { matchesLanguage(it, requestedTag) }

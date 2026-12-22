@@ -327,7 +327,10 @@ internal class ToolRegistry(tools: List<AssistantTool>) {
             listOf(
                 LaunchAppTool(deps.launcher),
                 OpenWebsiteTool(deps.urlOpener),
-                WebSearchTool(deps.webSearch),
+                // web_search is intentionally NOT registered: no genuine
+                // search provider is configured yet, so the model must not
+                // be offered a tool that can only fail. Re-add
+                // WebSearchTool(deps.webSearch) once a provider is approved.
                 WeatherTool(deps.weather),
                 TranslationTool(deps.translation),
                 DialerTool(deps.dialer),

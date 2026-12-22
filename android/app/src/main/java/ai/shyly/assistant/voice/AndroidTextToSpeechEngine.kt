@@ -57,7 +57,10 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
     override fun speak(text: String, settings: VoiceSettings, listener: SpeechOutputPort.Listener) {
         if (!ready || released) { listener.onError("Text-to-speech isn't ready on this device."); return }
         stop()
-        if (!requestFocus()) { listener.onInterrupted(); return }
+        if (!requestFocus()) {
+            listener.onInterrupted("Speech couldn't start because another app is using audio.")
+            return
+        }
         chunks = splitForSpeech(text)
         if (chunks.isEmpty()) { listener.onCompleted(); abandonFocus(); return }
         chunkIndex = 0
@@ -90,11 +93,13 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         }
         if (chosenVoice != null) {
             tts.voice = chosenVoice
-        } else if (installedVoices.isEmpty()) {
-            // Some engines expose no voice list. Let the engine's language API
-            // select the closest installed voice rather than keeping a voice
-            // chosen for an earlier message.
-            tts.language = Locale.getDefault()
+        } else {
+            // No installed voice matched (or the engine exposes no voice
+            // list): let the engine's language API select the closest voice
+            // for this reply's language rather than keeping a stale voice
+            // chosen for an earlier message in another language.
+            tts.language = preferredLanguageTag.takeIf { it.isNotBlank() }
+                ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
         }
         tts.setSpeechRate(speechRate)
         currentUtteranceId = UUID.randomUUID().toString()
@@ -132,7 +137,7 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         if (!requestFocus()) {
             val listener = currentListener
             stop()
-            listener?.onInterrupted()
+            listener?.onInterrupted("Speech couldn't resume because another app is using audio.")
             return false
         }
         paused = false
@@ -207,48 +212,22 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         listener?.onCompleted()
     }
 
-    private fun splitForSpeech(text: String): List<String> {
-        val normalized = text
-            .replace(Regex("```[\\s\\S]*?```"), " Code sample omitted. ")
-            .replace(Regex("`([^`]+)`")) { it.groupValues[1] }
-            .replace(Regex("\\[([^]]+)]\\(([^)]+)\\)")) { it.groupValues[1] }
-            .replace(Regex("[*_~>#]"), "")
-            .trim()
-        if (normalized.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        val sentence = Regex("(?<=[.!?])\\s+")
-        var current = StringBuilder()
-        normalized.split(sentence).forEach { part ->
-            var remaining = part
-            while (remaining.length > 2800) {
-                if (current.isNotEmpty()) { out += current.toString(); current = StringBuilder() }
-                out += remaining.take(2800)
-                remaining = remaining.drop(2800)
-            }
-            if (current.length + remaining.length > 2800 && current.isNotEmpty()) {
-                out += current.toString()
-                current = StringBuilder()
-            }
-            if (current.isNotEmpty()) current.append(' ')
-            current.append(remaining)
-        }
-        if (current.isNotEmpty()) out += current.toString()
-        return out
-    }
 
     private fun requestFocus(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attributes)
-                .setOnAudioFocusChangeListener { change ->
+                // Marshal focus callbacks to the main thread: they mutate
+                // playback state that the UI thread also owns.
+                .setOnAudioFocusChangeListener({ change ->
                     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                         if (!paused) {
                             val listener = currentListener
                             stop()
-                            listener?.onInterrupted()
+                            listener?.onInterrupted("Speech was interrupted by another app.")
                         }
                     }
-                }
+                }, mainHandler)
                 .build()
             focusRequest = request
             return audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -266,4 +245,58 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
             audioManager.abandonAudioFocus(null)
         }
     }
+}
+
+/** Longest single utterance; sentence-sized so pause/resume restarts at most one sentence. */
+internal const val MAX_SPEECH_CHUNK_CHARS = 400
+
+/**
+ * Prepares reply text for speech and splits it into sentence-sized chunks.
+ * Markdown structure is removed without corrupting words: `snake_case` and
+ * math keep their underscores/asterisks, only paired emphasis markers,
+ * heading/quote/bullet prefixes go. Sentence boundaries include the
+ * Devanagari danda (।) used in Hindi/Nepali text.
+ */
+internal fun splitForSpeech(text: String, maxChunkChars: Int = MAX_SPEECH_CHUNK_CHARS): List<String> {
+    val normalized = text
+        .replace(Regex("```[\\s\\S]*?```"), " Code sample omitted. ")
+        .replace(Regex("`([^`]+)`")) { it.groupValues[1] }
+        .replace(Regex("\\[([^]]+)]\\(([^)]+)\\)")) { it.groupValues[1] }
+        .replace("**", "").replace("__", "").replace("~~", "")
+        .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+        .replace(Regex("(?m)^\\s*>\\s?"), "")
+        .replace(Regex("(?m)^\\s*[-*+]\\s+"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (normalized.isEmpty()) return emptyList()
+    val sentences = normalized
+        .split(Regex("(?<=[.!?।])\\s+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val out = mutableListOf<String>()
+    var current = StringBuilder()
+    fun flush() {
+        if (current.isNotEmpty()) { out += current.toString(); current = StringBuilder() }
+    }
+    for (sentence in sentences) {
+        var remaining = sentence
+        while (remaining.length > maxChunkChars) {
+            flush()
+            // Prefer a clause boundary, then a word boundary, in the window.
+            val window = remaining.take(maxChunkChars)
+            val cut = maxOf(
+                window.lastIndexOf(", "), window.lastIndexOf("; "),
+                window.lastIndexOf(": "), window.lastIndexOf(" — "),
+            ).takeIf { it > maxChunkChars / 3 }?.plus(1)
+                ?: window.lastIndexOf(' ').takeIf { it > 0 }
+                ?: maxChunkChars
+            out += remaining.take(cut).trim()
+            remaining = remaining.drop(cut).trim()
+        }
+        if (current.isNotEmpty() && current.length + 1 + remaining.length > maxChunkChars) flush()
+        if (current.isNotEmpty()) current.append(' ')
+        current.append(remaining)
+    }
+    flush()
+    return out
 }

@@ -11,7 +11,6 @@ import android.speech.RecognizerIntent
 import android.speech.RecognitionSupportCallback
 import android.speech.SpeechRecognizer
 import java.util.Locale
-import java.util.concurrent.Executor
 
 internal class AndroidSpeechRecognitionEngine(context: Context) : SpeechRecognitionPort {
     private val appContext = context.applicationContext
@@ -117,6 +116,16 @@ internal class AndroidSpeechRecognitionEngine(context: Context) : SpeechRecognit
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The speech service is busy. Wait a moment and try again."
         SpeechRecognizer.ERROR_SERVER -> "The speech service had a problem. Please try again."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't hear anything. Tap the microphone when you're ready."
+        // Language-support failures must say so: the fix is choosing an
+        // installed language in Settings → Voice, not retrying blindly.
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+            "This device's speech service doesn't support the selected language. Choose another speech language in Settings."
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+            "The selected speech language isn't downloaded on this device. Choose another speech language in Settings, or download it in your speech service settings."
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
+            "The speech service is busy. Wait a moment and try again."
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+            "The speech service disconnected. Check your internet connection and try again."
         else -> "Speech recognition failed. Please try again."
     }
 }

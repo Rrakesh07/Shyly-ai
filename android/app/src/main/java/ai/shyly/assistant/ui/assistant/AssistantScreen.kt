@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,8 +66,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -83,6 +89,7 @@ import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.VoicePreferences
 import ai.shyly.assistant.language.AssistantLanguage
 import ai.shyly.assistant.tools.PendingToolConfirmation
+import ai.shyly.assistant.ui.brand.ShylyBrandLockup
 import ai.shyly.assistant.ui.chat.CopyResponseButton
 import ai.shyly.assistant.ui.chat.MarkdownContent
 import ai.shyly.assistant.ui.components.GlassPanel
@@ -150,19 +157,40 @@ internal fun AssistantScreen(
     }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         micGranted = granted
-        if (granted) startListening(voiceController, voicePreferences) else voiceController.microphonePermissionDenied()
+        // This callback runs before onResume after the permission dialog;
+        // the controller defers the start until the host resumes instead of
+        // silently dropping the first-ever granted tap.
+        if (granted) startListening(voiceController, voicePreferences, uiState)
+        else voiceController.microphonePermissionDenied()
+    }
+
+    fun beginListening() {
+        micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) startListening(voiceController, voicePreferences, uiState)
+        else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     fun toggleVoice() {
         when (uiState.voiceState) {
             VoiceState.LISTENING -> voiceController.stopListening()
-            VoiceState.SPEAKING, VoiceState.PAUSED -> voiceController.stopSpeech()
-            VoiceState.PROCESSING -> onStop()
-            else -> {
-                micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                if (micGranted) startListening(voiceController, voicePreferences) else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            // Barge-in: one tap while speaking stops speech and listens.
+            VoiceState.SPEAKING, VoiceState.PAUSED -> {
+                voiceController.stopSpeech()
+                beginListening()
             }
+            VoiceState.PROCESSING -> onStop()
+            else -> beginListening()
         }
+    }
+
+    // One send rule for keyboard and button alike: a typed turn interrupts
+    // listening/speaking deliberately and clears any stale voice error.
+    fun sendTyped() {
+        val prompt = draft.trim()
+        if (prompt.isEmpty() || uiState.isStreaming || uiState.voiceState == VoiceState.PROCESSING) return
+        voiceController.onTypedTurnStarted()
+        onSend(prompt)
+        draft = ""
     }
 
     LaunchedEffect(voicePreferences) {
@@ -173,22 +201,52 @@ internal fun AssistantScreen(
 
     val listState = rememberLazyListState()
     val lastMessage = messages.lastOrNull()
+    // Auto-scroll only while the reader is already at the newest message
+    // (reverse layout: item 0). Streaming deltas must not hijack scrolling
+    // up through history; index 1 still counts as "at bottom" because a
+    // just-added message shifts the previously-first item to index 1.
     LaunchedEffect(messages.size, lastMessage?.content?.length, lastMessage?.status) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(0)
+        if (messages.isNotEmpty() && listState.firstVisibleItemIndex <= 1) {
+            if (lastMessage?.status == Status.STREAMING) listState.scrollToItem(0)
+            else listState.animateScrollToItem(0)
+        }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    // Completion emotions expire and never trigger on the user's own text
+    // or on an old reply seen when opening a saved conversation.
+    var expressiveMessageId by remember { mutableStateOf<String?>(null) }
+    var expressiveExpired by remember { mutableStateOf(false) }
+    var sawStreamingId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lastMessage?.id, lastMessage?.status) {
+        val message = lastMessage ?: return@LaunchedEffect
+        if (message.status == Status.STREAMING) sawStreamingId = message.id
+        if (message.status == Status.COMPLETE && message.role == "assistant") {
+            if (expressiveMessageId != message.id) {
+                expressiveMessageId = message.id
+                val ageMs = System.currentTimeMillis() - message.createdAt
+                expressiveExpired = sawStreamingId != message.id &&
+                    ageMs > OrbStateResolver.EXPRESSIVE_WINDOW_MS
+            }
+            if (!expressiveExpired) {
+                kotlinx.coroutines.delay(OrbStateResolver.EXPRESSIVE_WINDOW_MS)
+                expressiveExpired = true
+            }
+        }
+    }
+    val displayEmotion = OrbStateResolver.suppressStaleEmotion(
+        emotion = uiState.orbEmotion,
+        voiceState = uiState.voiceState,
+        lastMessageRole = lastMessage?.role,
+        expired = expressiveExpired && expressiveMessageId == lastMessage?.id,
+    )
+
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         // Quiet top bar: brand left, minimal controls right.
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "SHYLY AI",
-                Modifier.padding(start = 12.dp),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            ShylyBrandLockup(compact = true, modifier = Modifier.padding(start = 12.dp))
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { showHistory = true }) { Text("History") }
             TextButton(onClick = { showSettings = true }) { Text("Settings") }
@@ -197,29 +255,41 @@ internal fun AssistantScreen(
         // The orb: the identity. Tapping it toggles voice.
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             ShylyOrb(
-                emotion = uiState.orbEmotion,
+                emotion = displayEmotion,
                 modifier = Modifier
                     .size(212.dp)
-                    .clickable { toggleVoice() }
-                    .semantics { contentDescription = "Assistant orb. Tap to talk." },
+                    .clickable(
+                        onClickLabel = voiceTapLabel(uiState.voiceState),
+                        role = Role.Button,
+                    ) { toggleVoice() }
+                    .semantics {
+                        contentDescription = "Assistant orb. ${voiceTapLabel(uiState.voiceState)}."
+                    },
                 audioLevel = uiState.audioLevel,
             )
         }
         Text(
-            uiState.toolActivity?.let(OrbStateResolver::toolActivityText) ?: orbStatusText(uiState.orbEmotion),
-            Modifier.fillMaxWidth().padding(top = 2.dp),
+            when {
+                uiState.voiceState == VoiceState.PAUSED -> "Paused"
+                else -> uiState.toolActivity?.let(OrbStateResolver::toolActivityText)
+                    ?: orbStatusText(displayEmotion)
+            },
+            Modifier.fillMaxWidth().padding(top = 2.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.labelLarge,
-            color = when (uiState.orbEmotion) {
+            color = when (displayEmotion) {
                 OrbEmotion.ERROR -> MaterialTheme.colorScheme.error
                 OrbEmotion.LISTENING, OrbEmotion.SPEAKING, OrbEmotion.HAPPY, OrbEmotion.ACTING -> MaterialTheme.colorScheme.tertiary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-        if (uiState.lastError.isNotBlank()) {
+        // The bubble already shows a message note; don't repeat it here.
+        if (uiState.lastError.isNotBlank() && uiState.lastError != lastMessage?.note) {
             Text(
                 uiState.lastError,
-                Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
+                Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -237,7 +307,11 @@ internal fun AssistantScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Text("YOU", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Text(uiState.partialTranscript, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    uiState.partialTranscript,
+                    Modifier.padding(top = 3.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
 
@@ -296,15 +370,14 @@ internal fun AssistantScreen(
                     maxLines = 3,
                     shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        val prompt = draft.trim()
-                        if (prompt.isNotEmpty() && !uiState.isBusy) { onSend(prompt); draft = "" }
-                    }),
+                    keyboardActions = KeyboardActions(onSend = { sendTyped() }),
                 )
                 IconButton(
                     onClick = { toggleVoice() },
                     enabled = !uiState.isStreaming,
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Voice input" },
+                    modifier = Modifier.size(48.dp).semantics {
+                        contentDescription = voiceTapLabel(uiState.voiceState)
+                    },
                 ) {
                     MicGlyph(active = uiState.voiceState == VoiceState.LISTENING)
                 }
@@ -314,7 +387,7 @@ internal fun AssistantScreen(
                     val canSend = draft.isNotBlank() && uiState.voiceState != VoiceState.PROCESSING
                     Button(
                         enabled = canSend,
-                        onClick = { val prompt = draft.trim(); if (prompt.isNotEmpty()) { onSend(prompt); draft = "" } },
+                        onClick = { sendTyped() },
                         modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
                     ) { Text("Send") }
                 }
@@ -440,9 +513,30 @@ private fun ToolConfirmationDialog(
     )
 }
 
-private fun startListening(controller: VoiceAssistantController, preferences: VoicePreferences) {
+private fun voiceTapLabel(voiceState: VoiceState): String = when (voiceState) {
+    VoiceState.LISTENING -> "Finish speaking"
+    VoiceState.SPEAKING, VoiceState.PAUSED -> "Stop speaking and talk"
+    VoiceState.PROCESSING -> "Stop the current reply"
+    else -> "Tap to talk"
+}
+
+private fun startListening(
+    controller: VoiceAssistantController,
+    preferences: VoicePreferences,
+    uiState: AssistantUiState,
+) {
     controller.updateSettings(VoiceSettings(preferences.languageTag, preferences.speechRate, preferences.voiceName))
-    controller.startListening(preferences.languageTag)
+    // Recognition language: explicit manual choice first, then the saved
+    // preferred / detected conversation language, then a supported device
+    // locale. Blank lets the engine use the device default.
+    val seeded = preferences.languageTag.ifBlank {
+        uiState.preferredLanguage.tag.ifBlank {
+            uiState.currentLanguage.tag.ifBlank {
+                AssistantLanguage.bestMatch(listOf(Locale.getDefault().toLanguageTag())).tag
+            }
+        }
+    }
+    controller.startListening(seeded)
 }
 
 @Composable
@@ -668,7 +762,22 @@ private fun SettingsContent(
         Spacer(Modifier.height(10.dp))
     }
     if (showVoice) {
-        VoiceSettingsSheet(voiceController, voicePreferences, onVoicePreferencesChanged) { showVoice = false }
+        VoiceSettingsSheet(
+            voiceController,
+            voicePreferences,
+            onChanged = { updated ->
+                onVoicePreferencesChanged(updated)
+                // Keep the two language switches coherent: an explicit
+                // speech language also becomes the preferred reply language
+                // when memory is on (never silently enables memory).
+                if (memory.enabled && updated.languageTag.isNotBlank() &&
+                    updated.languageTag != voicePreferences.languageTag &&
+                    updated.languageTag != memory.preferredLanguageTag
+                ) {
+                    onMemoryChanged(memory.copy(preferredLanguageTag = updated.languageTag))
+                }
+            },
+        ) { showVoice = false }
     }
     if (showPersonalization) {
         PersonalizationSheet(
@@ -679,7 +788,30 @@ private fun SettingsContent(
         )
     }
     if (showMemory) {
-        MemorySheet(memory, onMemoryChanged) { showMemory = false }
+        MemorySheet(
+            memory,
+            onChanged = { updated ->
+                onMemoryChanged(updated)
+                // Saving a preferred reply language syncs the speech
+                // language to it, so listening, replies and speaking agree.
+                if (updated.enabled && updated.preferredLanguageTag.isNotBlank() &&
+                    updated.preferredLanguageTag != voicePreferences.languageTag
+                ) {
+                    val selectedVoice = voiceController.availableVoices
+                        .firstOrNull { it.name == voicePreferences.voiceName }
+                    val keepVoice = selectedVoice != null &&
+                        SpeechLanguageMatcher.matchesLanguage(
+                            selectedVoice.languageTag, updated.preferredLanguageTag,
+                        )
+                    onVoicePreferencesChanged(
+                        voicePreferences.copy(
+                            languageTag = updated.preferredLanguageTag,
+                            voiceName = if (keepVoice) voicePreferences.voiceName else "",
+                        ),
+                    )
+                }
+            },
+        ) { showMemory = false }
     }
 }
 
@@ -721,22 +853,20 @@ private fun VoiceSettingsSheet(
 ) {
     var languageExpanded by remember { mutableStateOf(false) }
     var voiceExpanded by remember { mutableStateOf(false) }
-    // Include the three supported assistant languages first, then whatever
-    // the device speech engine actually offers.
-    val supported = remember(controller.supportedLanguages) {
-        val preferred = listOf("", "en", "hi", "ne")
-        (preferred + controller.supportedLanguages).distinct()
-    }
-    val languages = supported.map { tag ->
+    // Only the languages SHYLY can converse in are selectable; other
+    // device-reported languages are reported below for honesty, not offered
+    // as choices the reply pipeline cannot honour.
+    val languages = SpeechLanguageMatcher.assistantLanguageTags().map { tag ->
         tag to when (tag) {
-            "" -> "Device default"
-            else -> AssistantLanguage.fromTag(tag).let { if (it == AssistantLanguage.UNKNOWN) tag else "${it.displayName} ($tag)" }
+            "" -> "Auto (match the conversation)"
+            else -> AssistantLanguage.fromTag(tag).displayName
         }
     }
-    val voices = controller.availableVoices
+    val voices = SpeechLanguageMatcher.assistantVoices(controller.availableVoices)
+        .ifEmpty { controller.availableVoices.filter { it.name == preferences.voiceName } }
     val awaitingLanguages = controller.supportedLanguages
     val selectedLanguageLabel = languages.firstOrNull { it.first == preferences.languageTag }?.second
-        ?: preferences.languageTag.ifBlank { "Device default" }
+        ?: preferences.languageTag.ifBlank { "Auto (match the conversation)" }
     val ttsSupported = SpeechLanguageMatcher.isLanguageSupported(
         preferences.languageTag,
         voices.map { it.languageTag },
@@ -757,7 +887,7 @@ private fun VoiceSettingsSheet(
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
             Text(
-                "SHYLY speaks and listens in English, Hindi and Nepali when your device's speech engine provides them. If a language isn't installed for speech output, SHYLY uses the device default voice and reports the gap below.",
+                "SHYLY speaks and listens in English, Hindi and Nepali when your device's speech engine provides them. Auto listens in your preferred or last-used language and always reads each reply in the reply's own language. Choosing a language here fixes listening to it and, when Memory is on, also sets your preferred reply language.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -837,8 +967,24 @@ private fun VoiceSettingsSheet(
                 )
             }
             Spacer(Modifier.height(14.dp))
-            Text("Speech rate · ${"%.1f".format(preferences.speechRate)}×")
-            Slider(value = preferences.speechRate, onValueChange = { onChanged(preferences.copy(speechRate = it)) }, valueRange = 0.6f..1.6f)
+            // Local slider state; persisted once on release instead of a
+            // DataStore write per tick.
+            var sliderRate by remember(preferences.speechRate) { mutableStateOf(preferences.speechRate) }
+            Text("Speech rate · ${"%.1f".format(sliderRate)}×")
+            Slider(
+                value = sliderRate,
+                onValueChange = { sliderRate = it },
+                onValueChangeFinished = {
+                    if (sliderRate != preferences.speechRate) {
+                        onChanged(preferences.copy(speechRate = sliderRate))
+                    }
+                },
+                valueRange = 0.6f..1.6f,
+                modifier = Modifier.semantics {
+                    contentDescription = "Speech rate"
+                    stateDescription = "${"%.1f".format(sliderRate)} times normal speed"
+                },
+            )
             if (voices.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 ExposedDropdownMenuBox(expanded = voiceExpanded, onExpandedChange = { voiceExpanded = it }) {
@@ -885,12 +1031,19 @@ private fun PersonalizationSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp).toggleable(
+                    value = draft.enabled,
+                    role = Role.Switch,
+                    onValueChange = { draft = draft.copy(enabled = it) },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
                     Text("Use these preferences", style = MaterialTheme.typography.titleSmall)
                     Text("Include them with future AI requests", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })
+                Switch(checked = draft.enabled, onCheckedChange = null)
             }
             OutlinedTextField(
                 value = draft.preferredName,
@@ -965,17 +1118,27 @@ private fun MemorySheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp).toggleable(
+                    value = draft.enabled,
+                    role = Role.Switch,
+                    onValueChange = { draft = draft.copy(enabled = it) },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
                     Text("Use memory", style = MaterialTheme.typography.titleSmall)
                     Text("Include the preferred language and facts below with requests", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })
+                Switch(checked = draft.enabled, onCheckedChange = null)
             }
             Spacer(Modifier.height(10.dp))
             SheetChoice(
-                "Preferred language",
-                draft.preferredLanguageTag.ifBlank { "Auto (match my message)" },
+                "Preferred language (replies stay in this language; saving also sets the speech language)",
+                when (draft.preferredLanguageTag) {
+                    "" -> "Auto (match my message)"
+                    else -> AssistantLanguage.fromTag(draft.preferredLanguageTag).displayName
+                },
                 listOf("", "en", "hi", "ne").map { tag ->
                     when (tag) {
                         "" -> "Auto (match my message)"

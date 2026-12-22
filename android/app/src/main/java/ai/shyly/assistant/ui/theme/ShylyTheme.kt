@@ -7,8 +7,12 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import android.app.Activity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,10 +26,10 @@ internal object ShylyPalette {
     val LightSurfaceVariant = Color(0xFFE9ECF7)
     val LightOnSurface = Color(0xFF1B2238)
     val LightOnSurfaceVariant = Color(0xFF505A73)
-    val LightPrimary = Color(0xFF536DFF)
+    val LightPrimary = Color(0xFF4660F2)
     val LightPrimaryContainer = Color(0xFFE1E6FF)
-    val LightSecondary = Color(0xFF8059D7)
-    val LightTertiary = Color(0xFF007F97)
+    val LightSecondary = Color(0xFF7A52CC)
+    val LightTertiary = Color(0xFF006E84)
     val LightOutline = Color(0xFF858EA8)
     val LightOutlineVariant = Color(0xFFD2D7E7)
 
@@ -111,6 +115,15 @@ private val ShylyTypography = Typography().let { base ->
 @Composable
 fun ShylyTheme(mode: ShylyThemeMode, content: @Composable () -> Unit) {
     val useDark = shouldUseDarkTheme(mode, androidx.compose.foundation.isSystemInDarkTheme())
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !useDark
+            controller.isAppearanceLightNavigationBars = !useDark
+        }
+    }
     val transition = updateTransition(targetState = useDark, label = "SHYLY theme")
     val target = if (useDark) DarkScheme else LightScheme
     val background by transition.animateColor(label = "theme background") { if (it) DarkScheme.background else LightScheme.background }

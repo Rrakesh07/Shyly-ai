@@ -1,12 +1,14 @@
 package ai.shyly.assistant.ui.chat
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -63,8 +67,16 @@ internal fun parseMarkdownBlocks(source: String): List<MarkdownBlock> {
     return blocks
 }
 
-internal fun inlineMarkdown(source: String): AnnotatedString {
-    val token = Regex("""\*\*.+?\*\*|__.+?__|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_|\[([^\]]+)\]\((https?://[^)]+)\)""")
+private val INLINE_TOKEN_REGEX =
+    Regex("""\*\*.+?\*\*|__.+?__|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_|\[([^\]]+)\]\((https?://[^)]+)\)""")
+private val NUMBERED_ITEM_REGEX = Regex("^[0-9]+\\. ")
+
+/**
+ * [linkColor] comes from the theme at render time so links keep contrast
+ * in both light and dark schemes; the default is the light-theme primary.
+ */
+internal fun inlineMarkdown(source: String, linkColor: Color = Color(0xFF4660F2)): AnnotatedString {
+    val token = INLINE_TOKEN_REGEX
     val result = buildAnnotatedString {
         var cursor = 0
         token.findAll(source).forEach { match ->
@@ -80,7 +92,7 @@ internal fun inlineMarkdown(source: String): AnnotatedString {
                     val label = raw.substringAfter('[').substringBefore(']')
                     val url = raw.substringAfter("](").removeSuffix(")")
                     pushStringAnnotation("URL", url)
-                    pushStyle(SpanStyle(color = MaterialThemeColorLink, textDecoration = TextDecoration.Underline))
+                    pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
                     append(label)
                     pop(); pop()
                 }
@@ -142,12 +154,12 @@ internal fun syntaxHighlightedCode(
     }
 }
 
-// Kept as a stable brand accent for the pure markdown parser.
-private val MaterialThemeColorLink = Color(0xFF5475FF)
-
 @Composable
 fun MarkdownContent(source: String, modifier: Modifier = Modifier) {
     val blocks = remember(source) { parseMarkdownBlocks(source) }
+    val uriHandler = LocalUriHandler.current
+    // Links come from model output: confirm before leaving the app.
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         blocks.forEachIndexed { index, block ->
             when (block) {
@@ -156,26 +168,43 @@ fun MarkdownContent(source: String, modifier: Modifier = Modifier) {
                         val trimmed = line.trimStart()
                         val headingPrefix = trimmed.takeWhile { it == '#' }.take(6)
                         when {
-                            headingPrefix.isNotEmpty() && trimmed.drop(headingPrefix.length).startsWith(' ') -> Text(
-                                inlineMarkdown(trimmed.drop(headingPrefix.length).trim()),
-                                style = if (headingPrefix.length <= 2) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(vertical = 3.dp),
-                            )
+                            headingPrefix.isNotEmpty() && trimmed.drop(headingPrefix.length).startsWith(' ') ->
+                                MarkdownLine(
+                                    text = trimmed.drop(headingPrefix.length).trim(),
+                                    style = if (headingPrefix.length <= 2) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.titleSmall
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(vertical = 3.dp),
+                                    onLinkClick = { pendingUrl = it },
+                                )
                             trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> Row {
                                 Text("•  ", color = MaterialTheme.colorScheme.primary)
-                                Text(inlineMarkdown(trimmed.drop(2)), style = MaterialTheme.typography.bodyMedium)
+                                MarkdownLine(
+                                    text = trimmed.drop(2),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    onLinkClick = { pendingUrl = it },
+                                )
                             }
-                            Regex("^[0-9]+\\. ").containsMatchIn(trimmed) -> Row {
+                            NUMBERED_ITEM_REGEX.containsMatchIn(trimmed) -> Row {
                                 val prefix = trimmed.substringBefore(' ')
                                 Text("$prefix  ", color = MaterialTheme.colorScheme.primary)
-                                Text(inlineMarkdown(trimmed.substringAfter(' ')), style = MaterialTheme.typography.bodyMedium)
+                                MarkdownLine(
+                                    text = trimmed.substringAfter(' '),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    onLinkClick = { pendingUrl = it },
+                                )
                             }
-                            else -> Text(
-                                inlineMarkdown(line),
+                            else -> MarkdownLine(
+                                text = line,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.fillMaxWidth(),
+                                onLinkClick = { pendingUrl = it },
                             )
                         }
                     }
@@ -184,6 +213,46 @@ fun MarkdownContent(source: String, modifier: Modifier = Modifier) {
             }
         }
     }
+    pendingUrl?.let { url ->
+        AlertDialog(
+            onDismissRequest = { pendingUrl = null },
+            title = { Text("Open this link?") },
+            text = { Text(url, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingUrl = null
+                    runCatching { uriHandler.openUri(url) }
+                }) { Text("Open") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUrl = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Suppress("DEPRECATION") // ClickableText: link offsets need the annotated-string API.
+@Composable
+private fun MarkdownLine(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onLinkClick: (String) -> Unit,
+) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    // Parsing is remembered per line instead of re-running on every
+    // recomposition (streaming deltas recompose the whole bubble).
+    val annotated = remember(text, linkColor) { inlineMarkdown(text, linkColor) }
+    ClickableText(
+        text = annotated,
+        modifier = modifier,
+        style = style.copy(color = color),
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset)
+                .firstOrNull()?.let { onLinkClick(it.item) }
+        },
+    )
 }
 
 @Composable
@@ -204,16 +273,23 @@ private fun CodeBlock(language: String, code: String, key: Int) {
                     Text(if (copied) "Copied" else "Copy code")
                 }
             }
-            Text(
-                text = syntaxHighlightedCode(
+            val keywordColor = MaterialTheme.colorScheme.primary
+            val stringColor = MaterialTheme.colorScheme.tertiary
+            val commentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            val numberColor = MaterialTheme.colorScheme.secondary
+            val highlighted = remember(language, code, keywordColor, stringColor, commentColor, numberColor) {
+                syntaxHighlightedCode(
                     language = language,
                     code = code,
-                    keywordColor = MaterialTheme.colorScheme.primary,
-                    stringColor = MaterialTheme.colorScheme.tertiary,
-                    commentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    numberColor = MaterialTheme.colorScheme.secondary,
-                    tagColor = MaterialTheme.colorScheme.primary,
-                ),
+                    keywordColor = keywordColor,
+                    stringColor = stringColor,
+                    commentColor = commentColor,
+                    numberColor = numberColor,
+                    tagColor = keywordColor,
+                )
+            }
+            Text(
+                text = highlighted,
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 13.dp),
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,

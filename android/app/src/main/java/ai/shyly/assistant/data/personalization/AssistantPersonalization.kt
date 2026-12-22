@@ -29,12 +29,23 @@ data class AssistantPersonalization(
 ) {
     fun sanitized(): AssistantPersonalization = copy(
         preferredName = preferredName
-            .map { if (it.isLetterOrDigit() || it == ' ' || it == '-' || it == '\'') it else ' ' }
+            // Unicode marks (Devanagari matras/virama, accents) and ZWJ/ZWNJ
+            // are part of the name, not punctuation: stripping them mangles
+            // Hindi/Nepali names (DATA-6). Everything else unsafe becomes a
+            // space, so newlines/instructions still cannot ride along.
+            .map { if (isNameCharacter(it)) it else ' ' }
             .joinToString("")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(32),
+            .take(32)
+            .trimEnd()
+            .let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it },
     )
+
+    private fun isNameCharacter(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch == ' ' || ch == '-' || ch == '\'' ||
+            ch == '\u200C' || ch == '\u200D' ||
+            Character.getType(ch) in NAME_MARK_TYPES
 
     /** Only a small, structured, user-selected style profile is sent; it is not a free-form memory store. */
     fun requestGuidance(): String {
@@ -56,6 +67,12 @@ data class AssistantPersonalization(
         .toString()
 
     companion object {
+        private val NAME_MARK_TYPES = setOf(
+            Character.NON_SPACING_MARK.toInt(),
+            Character.COMBINING_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt(),
+        )
+
         fun decode(value: String?): AssistantPersonalization = runCatching {
             val json = JSONObject(value ?: return AssistantPersonalization())
             AssistantPersonalization(

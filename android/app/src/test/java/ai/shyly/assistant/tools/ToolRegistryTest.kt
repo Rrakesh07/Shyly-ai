@@ -53,15 +53,15 @@ class ToolRegistryTest {
     @Test
     fun productionRegistryRegistersExpectedTools() {
         val registry = ToolRegistry.production(fakeDeps(launcher = FakeAppLauncher(AppLauncher.LaunchResult.NotFound("x"))))
-        assertEquals(7, registry.all().size)
+        assertEquals(6, registry.all().size)
         assertTrue(registry.isAvailable("launch_app"))
         assertTrue(registry.isAvailable("open_website"))
-        assertTrue(registry.isAvailable("web_search"))
+        assertFalse(registry.isAvailable("web_search")) // not advertised until a genuine provider exists
         assertTrue(registry.isAvailable("get_weather"))
         assertTrue(registry.isAvailable("translate_text"))
         assertTrue(registry.isAvailable("open_dialer"))
         assertTrue(registry.isAvailable("set_alarm"))
-        assertEquals(7, registry.definitions().length())
+        assertEquals(6, registry.definitions().length())
     }
 
     @Test

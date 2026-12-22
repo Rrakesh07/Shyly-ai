@@ -219,4 +219,69 @@ class TranscriptTest {
         assertTrue(rows.length() <= 64)
         assertEquals("tool", rows.getJSONObject(rows.length() - 1).getString("role"))
     }
+
+    @Test fun requestAlwaysIncludesLatestUserRowAndOnlyAllowedRoles() {
+        // Large tool protocol overhead must evict older history, never the
+        // current question (GW-5); system/tool legacy rows are not forwarded.
+        val protocol = (0 until 8).map { index ->
+            JSONObject().put("role", "tool").put("tool_call_id", "call_$index")
+                .put("content", "y".repeat(6000))
+        }
+        val history = buildList {
+            add(Message("system", "legacy system row"))
+            repeat(10) { add(Message("user", "old question $it " + "z".repeat(2000))) }
+            add(Message("tool", "legacy tool row"))
+            add(Message("user", "the current question"))
+        }
+        val rows = JSONObject(
+            Transcript.request(history, "Respond in Nepali (नेपाली).", toolMessages = protocol),
+        ).getJSONArray("messages")
+        val contents = (0 until rows.length()).map { rows.getJSONObject(it).optString("content") }
+        assertTrue(contents.any { it.contains("the current question") })
+        assertTrue(contents.any { it.contains("Respond in Nepali") })
+        assertFalse(contents.any { it.contains("legacy system row") })
+        assertFalse(contents.any { it.contains("legacy tool row") })
+        val historyRoles = (0 until rows.length() - protocol.size)
+            .map { rows.getJSONObject(it).getString("role") }
+        assertTrue(historyRoles.all { it == "user" || it == "assistant" })
+    }
+
+    @Test fun guidanceLanguageInstructionSurvivesHugeUserMessage() {
+        val guidance = "Respond in Hindi (हिन्दी). Match the script the user used. " + "x".repeat(1500)
+        val request = Transcript.request(listOf(Message("user", "q".repeat(20000))), guidance)
+        val content = JSONObject(request).getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(content.contains("Respond in Hindi"))
+        assertTrue(request.toByteArray(Charsets.UTF_8).size <= 64 * 1024)
+    }
+
+    @Test fun streamCapsDeltaCharsLinesAndDeadline() {
+        val deltas = buildString {
+            repeat(5) { append("""{"type":"delta","text":"abcdefghij"}""" + "\n") }
+            append("""{"type":"done"}""" + "\n")
+        }
+        val out = StringBuilder()
+        val tooLarge = assertThrows(IOException::class.java) {
+            readStream(Buffer().writeUtf8(deltas), StreamLimits(maxDeltaChars = 25)) { event ->
+                if (event is GatewayEvent.Delta) out.append(event.text)
+            }
+        }
+        assertEquals(StreamLimits.TOO_LARGE_MESSAGE, tooLarge.message)
+        assertEquals(25, out.length)
+
+        val manyLines = buildString {
+            repeat(10) { append("""{"type":"delta","text":"a"}""" + "\n") }
+            append("""{"type":"done"}""" + "\n")
+        }
+        assertThrows(IOException::class.java) {
+            readStream(Buffer().writeUtf8(manyLines), StreamLimits(maxLines = 3)) {}
+        }
+
+        val tooSlow = assertThrows(IOException::class.java) {
+            readStream(
+                Buffer().writeUtf8("""{"type":"delta","text":"a"}""" + "\n"),
+                StreamLimits(deadlineNanos = System.nanoTime() - 1),
+            ) {}
+        }
+        assertEquals(StreamLimits.TOO_SLOW_MESSAGE, tooSlow.message)
+    }
 }

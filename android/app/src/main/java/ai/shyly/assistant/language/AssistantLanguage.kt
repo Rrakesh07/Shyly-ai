@@ -6,8 +6,8 @@ package ai.shyly.assistant.language
  * Detection is intentionally conservative: only script evidence that is
  * unambiguous on a phone keyboard is trusted without a server round-trip.
  * Devanagari is shared by Hindi and Nepali, so Roman/word evidence is used
- * to disambiguate, and [resolvePreferred] falls back to the user's saved
- * preference whenever the evidence is inconclusive.
+ * to disambiguate. An explicit saved preference is sticky (see
+ * [resolvePreferred]); detection decides only in Auto mode.
  */
 internal enum class AssistantLanguage(val tag: String, val displayName: String) {
     ENGLISH("en", "English"),
@@ -37,20 +37,26 @@ internal object LanguageDetector {
     // Hindi text. Kept deliberately small and high-precision.
     // Only distinctive words are scored. Short function words shared by
     // Hindi and Nepali (ka/ki/ke/ko, का/की/के/को…) are deliberately excluded.
+    // Words shared with Hindi (आज/aaja, खाना, पानी) are deliberately
+    // excluded: Hindi "खाना खाया?" must not read as Nepali.
     private val nepaliHints = setOf(
-        "cha", "chha", "huncha", "hunchha", "gardaina", "garchhu", "chahinchha",
+        "cha", "chha", "chhu", "chhan", "huncha", "hunchha", "hunuhunchha",
+        "gardaina", "garchhu", "garchha", "gardai", "garnuhos", "chahinchha",
         "malai", "timilai", "tapailai", "kasto", "kina", "kati",
-        "aaja", "bholi", "ahile", "thaha",
-        "गर", "गर्न", "गर्ने", "छैन", "छैन्", "हुन्छ", "भयो", "गर्छु", "थाहा",
+        "bholi", "ahile", "thaha", "mero", "timro", "tapaiko", "hamro",
+        "bhannuhos", "dinuhos",
+        "छ", "छु", "छन्", "हो", "हुनुहुन्छ", "गर्न", "गर्ने", "गर्नुहोस्",
+        "छैन", "छैन्", "हुन्छ", "भयो", "गर्छु", "गर्छ", "गर्दै", "थाहा",
         "मलाई", "तिमीलाई", "तपाईंलाई", "कस्तो", "किन", "कति",
-        "आज", "भोलि", "अहिले", "खाना", "पानी",
+        "भोलि", "अहिले", "मेरो", "तिम्रो", "तपाईंको", "हाम्रो", "भन्नुहोस्",
     )
     private val hindiHints = setOf(
         "hai", "hain", "hoon", "hoo", "kya", "kaise", "kyun", "kyon", "kab",
         "kahan", "kitna", "kitne", "mujhe", "tumhe", "aapko", "nahi", "nahin",
-        "chahiye",
+        "chahiye", "mera", "meri", "tumhara", "aapka", "karna", "karo",
         "है", "हैं", "हूँ", "क्या", "कैसे", "क्यों", "कब", "कहाँ", "कितना",
-        "मुझे", "तुम्हें", "आपको", "नहीं", "चाहिए",
+        "मुझे", "तुम्हें", "आपको", "नहीं", "चाहिए", "मेरा", "मेरी",
+        "तुम्हारा", "आपका", "करना", "करो",
     )
 
     fun detect(text: String): AssistantLanguage {
@@ -78,18 +84,44 @@ internal object LanguageDetector {
             }
             latinLetters >= 2 -> when {
                 nepaliScore > hindiScore -> AssistantLanguage.NEPALI
-                hindiScore > nepaliScore && nepaliScore == 0 -> AssistantLanguage.HINDI
-                nepaliScore == 0 && hindiScore == 0 -> AssistantLanguage.ENGLISH
                 hindiScore > nepaliScore -> AssistantLanguage.HINDI
+                // Equal Hindi/Nepali evidence is inconclusive, not English:
+                // callers fall back to the saved/current language instead.
+                nepaliScore > 0 -> AssistantLanguage.UNKNOWN
                 else -> AssistantLanguage.ENGLISH
             }
             else -> AssistantLanguage.UNKNOWN
         }
     }
 
-    /** Saved preference wins unless detection is confident and different. */
+    /**
+     * An explicit manual preference is sticky: it wins over per-message
+     * detection (including Roman-script or plain-English-looking messages)
+     * until the user changes it back to Auto. Detection only decides in
+     * Auto mode, i.e. when no preference is saved.
+     */
     fun resolvePreferred(preferred: AssistantLanguage, detected: AssistantLanguage): AssistantLanguage =
-        if (detected != AssistantLanguage.UNKNOWN) detected else preferred
+        if (preferred != AssistantLanguage.UNKNOWN) preferred else detected
+
+    /**
+     * Language a spoken reply should be read in. The reply text itself is
+     * the strongest evidence, then the conversation's current/preferred
+     * language, then the manual speech-language setting. A Devanagari reply
+     * with no other evidence still gets a Devanagari voice (Hindi) rather
+     * than the device-default (often English) voice.
+     */
+    fun speechLanguageFor(
+        replyText: String,
+        current: AssistantLanguage = AssistantLanguage.UNKNOWN,
+        manual: AssistantLanguage = AssistantLanguage.UNKNOWN,
+    ): AssistantLanguage {
+        val detected = detect(replyText)
+        if (detected != AssistantLanguage.UNKNOWN) return detected
+        if (current != AssistantLanguage.UNKNOWN) return current
+        if (manual != AssistantLanguage.UNKNOWN) return manual
+        val devanagari = replyText.count { it.code in 0x0900..0x097F }
+        return if (devanagari >= 2) AssistantLanguage.HINDI else AssistantLanguage.UNKNOWN
+    }
 
     /**
      * System-style instruction telling the model which language to answer in.

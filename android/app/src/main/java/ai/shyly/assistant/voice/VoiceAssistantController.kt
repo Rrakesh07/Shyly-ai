@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ai.shyly.assistant.Status
+import ai.shyly.assistant.language.AssistantLanguage
+import ai.shyly.assistant.language.LanguageDetector
 import ai.shyly.assistant.tools.ToolConfirmationDeadlines
 
 internal data class VoiceChoice(val name: String, val languageTag: String, val label: String)
@@ -45,7 +47,8 @@ internal interface SpeechOutputPort {
         fun onAudioLevel(level: Float)
         fun onCompleted()
         fun onError(message: String)
-        fun onInterrupted()
+        /** Playback stopped for an external reason; [reason] is user-facing. */
+        fun onInterrupted(reason: String = "")
     }
 }
 
@@ -61,7 +64,6 @@ internal class VoiceAssistantController(
 ) {
     var state by mutableStateOf(VoiceState.IDLE); private set
     var partialTranscript by mutableStateOf(""); private set
-    var recognizedText by mutableStateOf(""); private set
     var responseText by mutableStateOf(""); private set
     var errorMessage by mutableStateOf(""); private set
     var audioLevel by mutableStateOf(0f); private set
@@ -81,6 +83,20 @@ internal class VoiceAssistantController(
     private var confirmationWaitStartedMs = 0L
     private var foreground = true
     private var released = false
+    // A start requested while the host is paused (the first microphone
+    // permission grant is delivered before onResume) is deferred, not dropped.
+    private var pendingListenLanguageTag: String? = null
+    // A reply that completes while the host is briefly away (rotation,
+    // permission dialog) is spoken on resume if it is still fresh.
+    private var pendingSpeechText: String? = null
+    private var pendingSpeechHint = AssistantLanguage.UNKNOWN
+    private var pendingSpeechAtMs = 0L
+    private var responseLanguageTag = ""
+    // Last conversation this controller was attached to. Tracked here, not
+    // in Compose, so a rotation (fresh composition, same controller) is not
+    // mistaken for a conversation switch.
+    private var knownConversationId: String? = null
+    private var conversationKnown = false
     private var sessionId = 0L
     private var outputSessionId = 0L
     private var voiceSettings = VoiceSettings()
@@ -103,7 +119,13 @@ internal class VoiceAssistantController(
     }
 
     fun startListening(languageTag: String = "") {
-        if (released || state == VoiceState.LISTENING || state == VoiceState.PROCESSING || !foreground) return
+        if (released || state == VoiceState.LISTENING || state == VoiceState.PROCESSING) return
+        if (!foreground) {
+            pendingListenLanguageTag = languageTag
+            return
+        }
+        pendingListenLanguageTag = null
+        pendingSpeechText = null
         if (!speech.available) {
             fail("Speech recognition is unavailable on this device.")
             return
@@ -113,8 +135,8 @@ internal class VoiceAssistantController(
         sessionId++
         val currentSession = sessionId
         partialTranscript = ""
-        recognizedText = ""
         responseText = ""
+        responseLanguageTag = ""
         errorMessage = ""
         audioLevel = 0f
         awaitingResponse = false
@@ -136,7 +158,6 @@ internal class VoiceAssistantController(
                             failLocked("I didn't catch any words. Please try again.")
                             emptyInput = true
                         } else {
-                            recognizedText = clean
                             partialTranscript = clean
                             audioLevel = 0f
                             state = VoiceState.PROCESSING
@@ -179,7 +200,12 @@ internal class VoiceAssistantController(
 
     fun microphonePermissionDenied() = fail("Microphone permission is needed for voice input.")
 
-    fun onAssistantUpdate(status: Status, text: String, note: String = "") {
+    fun onAssistantUpdate(
+        status: Status,
+        text: String,
+        note: String = "",
+        languageHint: AssistantLanguage = AssistantLanguage.UNKNOWN,
+    ) {
         var textToSpeak: String? = null
         synchronized(deadlineLock) {
             if (!awaitingResponse || released) return
@@ -209,13 +235,41 @@ internal class VoiceAssistantController(
                         return
                     }
                     responseText = text
-                    if (!foreground) { state = VoiceState.IDLE; return }
                     if (!ttsReady) { failLocked("Speech output isn't available. The response is still in your chat."); return }
+                    if (!foreground) {
+                        pendingSpeechText = text
+                        pendingSpeechHint = languageHint
+                        pendingSpeechAtMs = clockMs()
+                        state = VoiceState.IDLE
+                        return
+                    }
                     textToSpeak = text
                 }
             }
         }
-        textToSpeak?.let(::speakResponse)
+        textToSpeak?.let { speakResponse(it, languageHint) }
+    }
+
+    /**
+     * A typed turn supersedes voice leftovers: any stale voice error is
+     * cleared and listening/speaking is interrupted deliberately, so the
+     * recognizer cannot later refuse its final over the typed turn and old
+     * speech does not play over the new question.
+     */
+    fun onTypedTurnStarted() {
+        pendingListenLanguageTag = null
+        pendingSpeechText = null
+        if (state == VoiceState.LISTENING) cancelListening()
+        if (state == VoiceState.SPEAKING || state == VoiceState.PAUSED) stopSpeech()
+        clearError()
+    }
+
+    /** Clears a stale voice error (and its ERROR orb state) for a new turn. */
+    fun clearError() {
+        synchronized(deadlineLock) {
+            errorMessage = ""
+            if (state == VoiceState.ERROR) state = VoiceState.IDLE
+        }
     }
 
     /** True while a response or confirmation deadline still needs monitoring. */
@@ -293,14 +347,37 @@ internal class VoiceAssistantController(
         confirmElapsed < confirmationWaitTimeoutMs && confirmElapsed < confirmationHardCapMs
     }
 
-    private fun speakResponse(text: String) {
+    private fun speakResponse(text: String, languageHint: AssistantLanguage = AssistantLanguage.UNKNOWN) {
         outputSessionId++
         val currentOutput = outputSessionId
         errorMessage = ""
         audioLevel = 0f
         state = VoiceState.SPEAKING
+        // The reply's own language decides the voice: a Hindi/Nepali reply
+        // is not read by the stored/device-default voice, and an English
+        // reply is not read by a Hindi voice. The manual speech-language
+        // setting is only the fallback for inconclusive text, and a chosen
+        // voice for a different language must not override the reply.
+        val replyLanguage = LanguageDetector.speechLanguageFor(
+            replyText = text,
+            current = languageHint,
+            manual = AssistantLanguage.fromTag(voiceSettings.languageTag),
+        )
+        val effectiveTag = if (replyLanguage != AssistantLanguage.UNKNOWN) {
+            replyLanguage.tag
+        } else {
+            voiceSettings.languageTag
+        }
+        responseLanguageTag = effectiveTag
+        val chosenVoice = availableVoices.firstOrNull { it.name == voiceSettings.voiceName }
+        val keepVoiceName = voiceSettings.voiceName.isBlank() || chosenVoice == null ||
+            SpeechLanguageMatcher.matchesLanguage(chosenVoice.languageTag, effectiveTag)
+        val settings = voiceSettings.copy(
+            languageTag = effectiveTag,
+            voiceName = if (keepVoiceName) voiceSettings.voiceName else "",
+        )
         try {
-            output.speak(text, voiceSettings, object : SpeechOutputPort.Listener {
+            output.speak(text, settings, object : SpeechOutputPort.Listener {
                 override fun onStarted() { if (isCurrentOutput(currentOutput)) state = VoiceState.SPEAKING }
                 override fun onAudioLevel(level: Float) {
                     if (isCurrentOutput(currentOutput)) audioLevel = level.coerceIn(0f, 1f)
@@ -309,8 +386,14 @@ internal class VoiceAssistantController(
                     if (isCurrentOutput(currentOutput)) { audioLevel = 0f; state = VoiceState.IDLE }
                 }
                 override fun onError(message: String) { if (isCurrentOutput(currentOutput)) fail(message) }
-                override fun onInterrupted() {
-                    if (isCurrentOutput(currentOutput)) { audioLevel = 0f; state = VoiceState.IDLE }
+                override fun onInterrupted(reason: String) {
+                    if (isCurrentOutput(currentOutput)) {
+                        audioLevel = 0f
+                        state = VoiceState.IDLE
+                        // Surface why speech stopped instead of going silent;
+                        // cleared by the next turn, not an ERROR orb state.
+                        if (reason.isNotBlank()) errorMessage = reason
+                    }
                 }
             })
         } catch (failure: RuntimeException) {
@@ -339,8 +422,10 @@ internal class VoiceAssistantController(
      */
     fun playResponse() {
         if (responseText.isBlank() || !ttsReady) return
-        if (state == VoiceState.IDLE || state == VoiceState.SPEAKING || state == VoiceState.PAUSED) {
-            speakResponse(responseText)
+        if (state == VoiceState.IDLE || state == VoiceState.SPEAKING || state == VoiceState.PAUSED ||
+            state == VoiceState.ERROR
+        ) {
+            speakResponse(responseText, AssistantLanguage.fromTag(responseLanguageTag))
         }
     }
 
@@ -353,6 +438,24 @@ internal class VoiceAssistantController(
         }
     }
 
+    /**
+     * Resets voice when the active conversation actually changes. The
+     * first observed id (sign-in, or recomposition after rotation) only
+     * records it; an awaiting turn must never speak another conversation's
+     * reply and Repeat must not replay across conversations.
+     */
+    fun onConversationChanged(conversationId: String?) {
+        if (!conversationKnown || knownConversationId == null) {
+            conversationKnown = true
+            knownConversationId = conversationId
+            return
+        }
+        if (conversationId != knownConversationId) {
+            knownConversationId = conversationId
+            stopAll()
+        }
+    }
+
     fun stopAll() {
         if (state == VoiceState.LISTENING) cancelListening()
         if (state == VoiceState.SPEAKING || state == VoiceState.PAUSED) stopSpeech()
@@ -361,17 +464,24 @@ internal class VoiceAssistantController(
             awaitingResponse = false
             hasResponseDeadline = false
             clearConfirmationWaitLocked()
+            pendingListenLanguageTag = null
+            pendingSpeechText = null
             audioLevel = 0f
             partialTranscript = ""
-            recognizedText = ""
             responseText = ""
+            responseLanguageTag = ""
             errorMessage = ""
             state = VoiceState.IDLE
         }
     }
 
-    fun onHostPaused() {
+    fun onHostPaused(changingConfigurations: Boolean = false) {
         foreground = false
+        // Rotation is not backgrounding: the controller outlives the
+        // Activity (held by a ViewModel), so listening/speaking and the
+        // awaiting turn survive it. Session-id guards, not the foreground
+        // flag, reject stale callbacks after a real pause cancels them.
+        if (changingConfigurations) return
         when (state) {
             VoiceState.LISTENING -> cancelListening()
             VoiceState.SPEAKING, VoiceState.PAUSED -> stopSpeech()
@@ -382,7 +492,26 @@ internal class VoiceAssistantController(
         }
     }
 
-    fun onHostResumed() { if (!released) foreground = true }
+    fun onHostResumed() {
+        if (released) return
+        foreground = true
+        val listenTag = pendingListenLanguageTag
+        if (listenTag != null) {
+            // The user explicitly asked to talk (e.g. just granted the mic
+            // permission); that wins over speaking a queued reply.
+            pendingListenLanguageTag = null
+            pendingSpeechText = null
+            startListening(listenTag)
+            return
+        }
+        val queued = pendingSpeechText
+        if (queued != null) {
+            val hint = pendingSpeechHint
+            val fresh = clockMs() - pendingSpeechAtMs <= PENDING_SPEECH_WINDOW_MS
+            pendingSpeechText = null
+            if (fresh && ttsReady && state == VoiceState.IDLE) speakResponse(queued, hint)
+        }
+    }
 
     fun release() {
         synchronized(deadlineLock) {
@@ -393,6 +522,8 @@ internal class VoiceAssistantController(
             awaitingResponse = false
             hasResponseDeadline = false
             clearConfirmationWaitLocked()
+            pendingListenLanguageTag = null
+            pendingSpeechText = null
             audioLevel = 0f
             state = VoiceState.IDLE
         }
@@ -422,11 +553,16 @@ internal class VoiceAssistantController(
     /** True while a confirmation wait is actively suspending the voice deadline. */
     fun isConfirmingWaitActive(): Boolean = synchronized(deadlineLock) { confirmationWaitActive }
 
-    private fun isCurrent(id: Long) = !released && foreground && sessionId == id && state == VoiceState.LISTENING
-    private fun isCurrentOutput(id: Long) = !released && outputSessionId == id && foreground
+    // Foreground is deliberately not part of these guards: a real pause
+    // cancels listening/speech and bumps the session ids, while a config
+    // change must not drop the in-flight turn's callbacks.
+    private fun isCurrent(id: Long) = !released && sessionId == id && state == VoiceState.LISTENING
+    private fun isCurrentOutput(id: Long) = !released && outputSessionId == id
 
     companion object {
         const val DEFAULT_RESPONSE_TIMEOUT_MS = 120_000L
+        /** A reply completed while away is only spoken if resume is prompt. */
+        const val PENDING_SPEECH_WINDOW_MS = 30_000L
         /** How long a confirmation decision is given before the normal deadline resumes. */
         const val DEFAULT_CONFIRMATION_WAIT_TIMEOUT_MS = ToolConfirmationDeadlines.DECISION_WINDOW_MS
         /** Absolute cap on a suspended voice deadline; a forgotten prompt still ends. */

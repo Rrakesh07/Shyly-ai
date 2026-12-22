@@ -1,0 +1,4 @@
+<resources>
+    <!-- Dark splash background so dark-mode users don't get a light flash. -->
+    <color name="shyly_splash_background">#090E1B</color>
+</resources>

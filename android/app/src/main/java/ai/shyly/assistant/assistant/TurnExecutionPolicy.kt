@@ -18,6 +18,30 @@ internal object TurnExecutionPolicy {
     const val CONNECTION_TIMED_OUT_MESSAGE = "The connection timed out. Please try again."
     const val LOST_CONNECTION_AFTER_ACTION_MESSAGE =
         "I lost the connection after an action ran, so I didn't repeat it."
+    const val EMPTY_REPLY_MESSAGE = "The AI service returned an empty reply. Please try again."
+    const val TURN_DEADLINE_MESSAGE = "The reply took too long and was stopped. Please try again."
+
+    /**
+     * Overall budget for gateway time within one turn (GW-1), summed across
+     * tool rounds. Time spent waiting for the user's tool confirmation does
+     * not count against it, so a slow decision cannot kill the turn.
+     */
+    const val MAX_TURN_GATEWAY_MS = 300_000L
+
+    /** Total streamed reply characters allowed across all rounds of a turn. */
+    const val MAX_TURN_STREAMED_CHARS = 32768
+
+    /**
+     * Accurate wording when a turn fails after an action already ran (GW-4):
+     * keep the real failure reason (busy service, too-long conversation,
+     * deadline, ...) and only add that the action was not repeated, instead
+     * of always claiming the connection was lost.
+     */
+    fun afterActionMessage(failureMessage: String): String {
+        val reason = failureMessage.trim().ifBlank { CONNECTION_FAILED_MESSAGE }
+        val separator = if (reason.endsWith(".") || reason.endsWith("!") || reason.endsWith("?")) " " else ". "
+        return reason + separator + "The action that already ran was not repeated."
+    }
 
     fun classifyHttpStatus(code: Int): GatewayHttpClass = when {
         code == 401 -> GatewayHttpClass.SESSION_EXPIRED

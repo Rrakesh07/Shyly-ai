@@ -77,11 +77,24 @@ class ConversationRepository(private val database: ChatDatabase) {
         return true
     }
 
-    suspend fun delete(accountId: String, id: String): Boolean {
+    /**
+     * Deletes the conversation (messages cascade) and its action journal in
+     * one transaction (DATA-2): a crash between the two must not leave
+     * orphan journal rows holding tool arguments for a deleted chat.
+     */
+    suspend fun delete(accountId: String, id: String): Boolean = database.withTransaction {
         val deleted = dao.deleteConversation(accountId, id) > 0
         if (deleted) actionDao.clearForConversation(id)
-        return deleted
+        deleted
     }
+
+    /**
+     * Prunes old terminal journal rows for read-only tools (DATA-2). Rows
+     * for side-effecting tools are never pruned by age: they are the record
+     * that stops an interrupted turn being retried into a repeated action.
+     */
+    suspend fun pruneReadOnlyJournal(nowMs: Long = System.currentTimeMillis()): Int =
+        actionDao.pruneReadOnlyTerminal(nowMs - JournalRetentionPolicy.READ_ONLY_RETENTION_MS)
 
     suspend fun load(accountId: String, id: String): List<Message>? {
         if (dao.conversation(accountId, id) == null) return null

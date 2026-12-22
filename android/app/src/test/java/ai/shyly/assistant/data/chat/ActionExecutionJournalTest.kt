@@ -183,5 +183,15 @@ class ActionExecutionJournalTest {
         override suspend fun clearForConversation(conversationId: String) {
             rows.entries.removeAll { it.value.conversationId == conversationId }
         }
+
+        override suspend fun pruneReadOnlyTerminal(cutoffMs: Long): Int {
+            val before = rows.size
+            rows.entries.removeAll {
+                it.value.executedAt < cutoffMs &&
+                    it.value.status in setOf("COMPLETED", "FAILED") &&
+                    it.value.toolName in setOf("get_weather", "translate_text", "web_search")
+            }
+            return before - rows.size
+        }
     }
 }

@@ -45,6 +45,46 @@ class OrbStateResolverTest {
     }
 
     @Test
+    fun liveTurnOutranksStaleVoiceError() {
+        // A typed turn after a recognition error must not sit on ERROR.
+        assertEquals(
+            OrbEmotion.THINKING,
+            resolve(voiceState = VoiceState.ERROR, isStreaming = true),
+        )
+        assertEquals(
+            OrbEmotion.SPEAKING,
+            resolve(voiceState = VoiceState.SPEAKING, note = "old note"),
+        )
+    }
+
+    @Test
+    fun staleEmotionsAreSuppressed() {
+        // User's own text never triggers a completion emotion.
+        assertEquals(
+            OrbEmotion.IDLE,
+            OrbStateResolver.suppressStaleEmotion(OrbEmotion.HAPPY, VoiceState.IDLE, "user", expired = false),
+        )
+        // Expired assistant emotion decays to idle.
+        assertEquals(
+            OrbEmotion.IDLE,
+            OrbStateResolver.suppressStaleEmotion(OrbEmotion.SAD, VoiceState.IDLE, "assistant", expired = true),
+        )
+        assertEquals(
+            OrbEmotion.SAD,
+            OrbStateResolver.suppressStaleEmotion(OrbEmotion.SAD, VoiceState.IDLE, "assistant", expired = false),
+        )
+        // Old note-error decays, live voice error does not.
+        assertEquals(
+            OrbEmotion.IDLE,
+            OrbStateResolver.suppressStaleEmotion(OrbEmotion.ERROR, VoiceState.IDLE, "assistant", expired = true),
+        )
+        assertEquals(
+            OrbEmotion.ERROR,
+            OrbStateResolver.suppressStaleEmotion(OrbEmotion.ERROR, VoiceState.ERROR, "assistant", expired = true),
+        )
+    }
+
+    @Test
     fun expressiveStatesAfterCompletion() {
         assertEquals(OrbEmotion.HAPPY, resolve(text = "I'm glad I could help!", recentlyCompleted = true))
         assertEquals(OrbEmotion.SAD, resolve(text = "Sorry, I couldn't do that.", recentlyCompleted = true))
@@ -56,7 +96,8 @@ class OrbStateResolverTest {
         val running = ToolActivity("get_weather", "Look up weather.", ToolExecutionPhase.RUNNING)
         assertEquals(OrbEmotion.ACTING, resolve(isStreaming = true, activity = running))
         assertEquals(OrbEmotion.LISTENING, resolve(voiceState = VoiceState.LISTENING, activity = running))
-        assertEquals(OrbEmotion.ERROR, resolve(voiceState = VoiceState.ERROR, activity = running))
+        // Live tool activity outranks a stale voice error (H4).
+        assertEquals(OrbEmotion.ACTING, resolve(voiceState = VoiceState.ERROR, activity = running))
         assertEquals("Working on it", OrbStateResolver.toolActivityText(running))
         val waiting = running.copy(phase = ToolExecutionPhase.AWAITING_CONFIRMATION)
         assertEquals("Waiting for your confirmation", OrbStateResolver.toolActivityText(waiting))

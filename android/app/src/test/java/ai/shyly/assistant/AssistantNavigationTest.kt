@@ -1,6 +1,5 @@
 package ai.shyly.assistant
 
-import ai.shyly.assistant.assistant.OrbEmotion
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -25,12 +24,4 @@ class AssistantNavigationTest {
         )
     }
 
-    @Test
-    fun orbReflectsStreamingFailureAndStoppedStates() {
-        assertEquals(OrbEmotion.IDLE, orbStateFor(null))
-        assertEquals(OrbEmotion.THINKING, orbStateFor(Status.STREAMING))
-        assertEquals(OrbEmotion.ERROR, orbStateFor(Status.INTERRUPTED, "Gateway unavailable"))
-        assertEquals(OrbEmotion.IDLE, orbStateFor(Status.INTERRUPTED))
-        assertEquals(OrbEmotion.IDLE, orbStateFor(Status.COMPLETE))
-    }
 }

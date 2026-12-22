@@ -23,7 +23,8 @@ data class Message(
 )
 
 internal object Transcript {
-    private fun row(m: Message) = JSONObject().put("role", m.role).put("content", m.content)
+    private fun row(role: String, content: String) = JSONObject().put("role", role).put("content", content)
+    private fun row(m: Message) = row(m.role, m.content)
 
     private fun boundedContent(text: String, charLimit: Int = MESSAGE_CHAR_LIMIT, byteLimit: Int = BODY_BUDGET - 128): String {
         val out = StringBuilder()
@@ -47,29 +48,52 @@ internal object Transcript {
         return out.toString()
     }
 
-    private fun boundedRow(message: Message, content: String, charLimit: Int = MESSAGE_CHAR_LIMIT): JSONObject {
-        val candidate = boundedContent(content, charLimit)
-        fun rowBytes(length: Int): Int {
-            var safeLength = length.coerceIn(0, candidate.length)
-            if (safeLength > 0 && safeLength < candidate.length && Character.isHighSurrogate(candidate[safeLength - 1]) && Character.isLowSurrogate(candidate[safeLength])) safeLength--
-            return row(message.copy(content = candidate.substring(0, safeLength))).toString().toByteArray(Charsets.UTF_8).size
+    /**
+     * Largest prefix of [content] whose JSON row fits [maxRowBytes]. Binary
+     * search on length; a split surrogate pair is backed off one char.
+     */
+    private fun boundedRow(role: String, content: String, maxRowBytes: Int): JSONObject {
+        val candidate = boundedContent(content)
+        fun safeLength(length: Int): Int {
+            var safe = length.coerceIn(0, candidate.length)
+            if (safe > 0 && safe < candidate.length &&
+                Character.isHighSurrogate(candidate[safe - 1]) && Character.isLowSurrogate(candidate[safe])
+            ) safe--
+            return safe
         }
+        fun rowBytes(length: Int): Int =
+            row(role, candidate.substring(0, safeLength(length))).toString().toByteArray(Charsets.UTF_8).size
         var low = 0
         var high = candidate.length
         while (low < high) {
             val mid = (low + high + 1) / 2
-            if (rowBytes(mid) <= BODY_BUDGET - 16) low = mid else high = mid - 1
+            if (rowBytes(mid) <= maxRowBytes) low = mid else high = mid - 1
         }
-        var safeLength = low
-        if (safeLength > 0 && safeLength < candidate.length && Character.isHighSurrogate(candidate[safeLength - 1]) && Character.isLowSurrogate(candidate[safeLength])) safeLength--
-        return row(message.copy(content = candidate.substring(0, safeLength)))
+        return row(role, candidate.substring(0, safeLength(low)))
     }
 
     private const val BODY_BUDGET = 64 * 1024 - 64
     private const val MESSAGE_LIMIT = 64
     private const val MESSAGE_CHAR_LIMIT = 16384
 
-    /** Sends the most recent bounded history and, when it fits, the opening user turn for topic continuity. */
+    /**
+     * Total guidance (language instruction first, then personalization, then
+     * budgeted memory facts) appended to the latest user message. Callers
+     * budget each part to fit; this cap is only a final guard and, because
+     * the language instruction leads, it is never the part cut.
+     */
+    internal const val GUIDANCE_CHAR_BUDGET = 1800
+
+    /** Only these roles may be forwarded to the gateway (GW-5). */
+    private val ALLOWED_ROLES = setOf("user", "assistant")
+
+    /**
+     * Sends the most recent bounded history and, when it fits, the opening
+     * user turn for topic continuity. The latest user row is reserved first
+     * and always included (truncated if necessary) even when tool protocol
+     * overhead is large; older rows are evicted before it. Roles outside
+     * user/assistant (e.g. a legacy `system`/`tool` row) are never forwarded.
+     */
     fun request(
         messages: List<Message>,
         personalizationGuidance: String = "",
@@ -85,40 +109,74 @@ internal object Transcript {
         val rowLimit = MESSAGE_LIMIT - toolMessages.size
         require(rowLimit >= 1) { "Too many tool messages for one request." }
 
-        val latestUserIndex = messages.indexOfLast { it.role == "user" }
-        val recent = ArrayDeque<JSONObject>()
-        val selectedIndices = mutableSetOf<Int>()
-        for (index in messages.indices.reversed()) {
-            if (recent.size == rowLimit) break
-            val message = messages[index]
-            if (message.content.isBlank()) continue
-            var content = message.content
-            if (index == latestUserIndex && personalizationGuidance.isNotBlank()) {
-                val guidance = personalizationGuidance.trim().take(700)
-                content = boundedContent(content, (MESSAGE_CHAR_LIMIT - guidance.length - 2).coerceAtLeast(0)) + "\n\n" + guidance
+        val guidance = personalizationGuidance.trim().take(GUIDANCE_CHAR_BUDGET)
+        val latestUserIndex = messages.indexOfLast { it.role == "user" && it.content.isNotBlank() }
+
+        // Reserve the latest user row first so the current question can never
+        // be crowded out by older history or tool protocol rows. The user's
+        // own text is bounded so the guidance (language instruction first)
+        // survives whole instead of being cut by row truncation.
+        var latestEntry: JSONObject? = null
+        if (latestUserIndex >= 0) {
+            val available = BODY_BUDGET - bytes - 1
+            val content = if (guidance.isBlank()) {
+                messages[latestUserIndex].content
+            } else {
+                val guidanceBytes = guidance.toByteArray(Charsets.UTF_8).size + 2
+                val userBudgetBytes = (available - guidanceBytes - 64).coerceAtLeast(0)
+                val userText = boundedContent(
+                    messages[latestUserIndex].content,
+                    charLimit = (MESSAGE_CHAR_LIMIT - guidance.length - 2).coerceAtLeast(0),
+                    byteLimit = userBudgetBytes,
+                )
+                if (userText.isBlank()) guidance else "$userText\n\n$guidance"
             }
-            val entry = boundedRow(message, content)
+            latestEntry = boundedRow("user", content, available)
+            bytes += latestEntry.toString().toByteArray(Charsets.UTF_8).size + 1
+        }
+
+        val recent = ArrayDeque<Pair<Int, JSONObject>>()
+        val selectedIndices = mutableSetOf<Int>()
+        if (latestUserIndex >= 0) selectedIndices.add(latestUserIndex)
+        val historyRowLimit = rowLimit - if (latestEntry != null) 1 else 0
+        for (index in messages.indices.reversed()) {
+            if (recent.size == historyRowLimit) break
+            if (index == latestUserIndex) continue
+            val message = messages[index]
+            if (message.role !in ALLOWED_ROLES || message.content.isBlank()) continue
+            val entry = boundedRow(message.role, message.content, BODY_BUDGET - bytes - 1)
             val size = entry.toString().toByteArray(Charsets.UTF_8).size + 1
             if (bytes + size > BODY_BUDGET) continue
-            recent.addFirst(entry)
+            recent.addFirst(index to entry)
             selectedIndices.add(index)
             bytes += size
         }
-        val openingUserIndex = messages.indexOfFirst { it.role == "user" }
-        if (openingUserIndex >= 0 && openingUserIndex !in selectedIndices) {
+        // Opening user turn for topic continuity, evicting the oldest
+        // non-latest row if needed. The latest user row is never evicted.
+        val openingUserIndex = messages.indexOfFirst { it.role == "user" && it.content.isNotBlank() }
+        if (openingUserIndex >= 0 && openingUserIndex !in selectedIndices && historyRowLimit > 0) {
             val opening = messages[openingUserIndex]
-            val entry = boundedRow(opening, opening.content)
-            val size = entry.toString().toByteArray(Charsets.UTF_8).size + 1
-            val evicted = if (recent.size == rowLimit) recent.removeFirst() else null
-            if (evicted != null) bytes -= evicted.toString().toByteArray(Charsets.UTF_8).size + 1
-            if (bytes + size <= BODY_BUDGET) recent.addFirst(entry)
-            else if (evicted != null) {
+            var entry = boundedRow("user", opening.content, BODY_BUDGET - bytes - 1)
+            var size = entry.toString().toByteArray(Charsets.UTF_8).size + 1
+            val evicted = if (recent.size == historyRowLimit) recent.removeFirst() else null
+            if (evicted != null) bytes -= evicted.second.toString().toByteArray(Charsets.UTF_8).size + 1
+            if (bytes + size > BODY_BUDGET && evicted != null) {
+                // Retry against the space the eviction actually freed.
+                entry = boundedRow("user", opening.content, BODY_BUDGET - bytes - 1)
+                size = entry.toString().toByteArray(Charsets.UTF_8).size + 1
+            }
+            if (bytes + size <= BODY_BUDGET) {
+                recent.addFirst(openingUserIndex to entry)
+                bytes += size
+            } else if (evicted != null) {
                 recent.addFirst(evicted)
-                bytes += evicted.toString().toByteArray(Charsets.UTF_8).size + 1
+                bytes += evicted.second.toString().toByteArray(Charsets.UTF_8).size + 1
             }
         }
         val rows = JSONArray()
-        recent.forEach { rows.put(it) }
+        val ordered = recent.toMutableList()
+        latestEntry?.let { ordered += latestUserIndex to it }
+        ordered.sortedBy { it.first }.forEach { rows.put(it.second) }
         toolMessages.forEach { rows.put(it) }
         val request = JSONObject().put("messages", rows)
         if (usableTools != null) request.put("tools", usableTools)
@@ -164,21 +222,56 @@ internal object GatewayTransport {
 }
 
 /**
+ * Bounds for one streamed gateway response (GW-1). A slow-drip or runaway
+ * stream must fail honestly instead of growing the reply without limit.
+ * [deadlineNanos] is a [System.nanoTime] deadline checked between lines;
+ * the caller also sets the OkHttp call timeout so a blocked read aborts.
+ */
+internal data class StreamLimits(
+    val maxLines: Int = DEFAULT_MAX_LINES,
+    val maxDeltaChars: Int = DEFAULT_MAX_DELTA_CHARS,
+    val deadlineNanos: Long = Long.MAX_VALUE,
+) {
+    companion object {
+        const val DEFAULT_MAX_LINES = 8192
+        const val DEFAULT_MAX_DELTA_CHARS = 32768
+        const val TOO_LARGE_MESSAGE = "Gateway reply exceeded the size limit and was stopped."
+        const val TOO_SLOW_MESSAGE = "Gateway reply took too long and was stopped."
+    }
+}
+
+/**
  * Strict NDJSON reader for the gateway. Ordinary `delta` events keep their
  * original shape; `tool_call` events are only accepted in the exact structured
  * form the gateway emits. Text is never interpreted as a tool request.
+ * Exceeding [limits] throws after emitting at most the allowed prefix, so
+ * the caller can keep the partial reply and mark the turn INTERRUPTED.
  */
-internal fun readStream(source: BufferedSource, onEvent: (GatewayEvent) -> Unit) {
+internal fun readStream(
+    source: BufferedSource,
+    limits: StreamLimits = StreamLimits(),
+    onEvent: (GatewayEvent) -> Unit,
+) {
     var toolCalls = 0
+    var lines = 0
+    var deltaChars = 0
     while (!source.exhausted()) {
+        if (System.nanoTime() > limits.deadlineNanos) throw IOException(StreamLimits.TOO_SLOW_MESSAGE)
         val line = source.readUtf8LineStrict(1024L * 1024)
         if (line.isBlank()) continue
+        if (++lines > limits.maxLines) throw IOException(StreamLimits.TOO_LARGE_MESSAGE)
         val event = try { JSONObject(line) } catch (_: Exception) {
             throw IOException("Invalid gateway event")
         }
         when (val type = event.opt("type") as? String ?: throw IOException("Invalid gateway event")) {
             "delta" -> {
                 val text = event.opt("text") as? String ?: throw IOException("Invalid delta")
+                val allowed = limits.maxDeltaChars - deltaChars
+                if (text.length > allowed) {
+                    if (allowed > 0) onEvent(GatewayEvent.Delta(text.take(allowed)))
+                    throw IOException(StreamLimits.TOO_LARGE_MESSAGE)
+                }
+                deltaChars += text.length
                 onEvent(GatewayEvent.Delta(text))
             }
             "tool_call" -> {

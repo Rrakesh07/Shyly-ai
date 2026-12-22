@@ -114,4 +114,38 @@ class TurnExecutionPolicyTest {
         ))
         assertEquals("May have run.", TurnExecutionPolicy.uncertainOutcomeMessage(mixed))
     }
+
+    @Test
+    fun afterActionWordingKeepsTheRealFailureReason() {
+        // GW-4: a busy service or too-long conversation is not a lost connection.
+        assertEquals(
+            "The AI service is busy right now. Please try again in a moment. " +
+                "The action that already ran was not repeated.",
+            TurnExecutionPolicy.afterActionMessage(TurnExecutionPolicy.gatewayFailureMessage(429)),
+        )
+        assertTrue(
+            TurnExecutionPolicy.afterActionMessage("This conversation is too long to send safely.")
+                .startsWith("This conversation is too long"),
+        )
+        assertFalse(
+            TurnExecutionPolicy.afterActionMessage(TurnExecutionPolicy.gatewayFailureMessage(500))
+                .contains("lost the connection"),
+        )
+    }
+
+    @Test
+    fun streamLimitAndDeadlineMessagesReachTheUser() {
+        assertEquals(
+            ai.shyly.assistant.StreamLimits.TOO_LARGE_MESSAGE,
+            TurnExecutionPolicy.connectionFailureMessage(
+                IOException(ai.shyly.assistant.StreamLimits.TOO_LARGE_MESSAGE),
+            ),
+        )
+        assertEquals(
+            ai.shyly.assistant.StreamLimits.TOO_SLOW_MESSAGE,
+            TurnExecutionPolicy.connectionFailureMessage(
+                IOException(ai.shyly.assistant.StreamLimits.TOO_SLOW_MESSAGE),
+            ),
+        )
+    }
 }

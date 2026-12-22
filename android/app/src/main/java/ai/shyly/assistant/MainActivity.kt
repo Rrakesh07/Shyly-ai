@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.ThemeViewModel
@@ -62,15 +64,30 @@ import ai.shyly.assistant.voice.AndroidSpeechRecognitionEngine
 import ai.shyly.assistant.voice.AndroidTextToSpeechEngine
 import ai.shyly.assistant.voice.VoiceAssistantController
 import ai.shyly.assistant.voice.VoiceDeadlineMonitor
-import ai.shyly.assistant.voice.VoiceState
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 
+/**
+ * Holds the voice controller across configuration changes. Engines are
+ * built on the application context and released only when the ViewModel
+ * is cleared (real finish), so rotating mid-listen/speak/processing no
+ * longer destroys the recognizer, TTS and the awaiting voice turn.
+ */
+class VoiceHolderViewModel : ViewModel() {
+    internal val voiceScope = MainScope()
+    internal var voiceController: VoiceAssistantController? = null
+    internal var voiceDeadlineMonitor: VoiceDeadlineMonitor? = null
+
+    override fun onCleared() {
+        voiceDeadlineMonitor?.stop()
+        voiceScope.cancel()
+        voiceController?.release()
+        super.onCleared()
+    }
+}
+
 class MainActivity : ComponentActivity() {
-    private val voiceScope = MainScope()
     private lateinit var voiceController: VoiceAssistantController
-    private lateinit var voiceDeadlineMonitor: VoiceDeadlineMonitor
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -78,11 +95,17 @@ class MainActivity : ComponentActivity() {
         val model = ViewModelProvider(this)[ChatModel::class.java]
         val themeModel = ViewModelProvider(this)[ThemeViewModel::class.java]
         val voicePreferencesModel = ViewModelProvider(this)[VoicePreferencesViewModel::class.java]
-        voiceController = VoiceAssistantController(
-            AndroidSpeechRecognitionEngine(this), AndroidTextToSpeechEngine(this), model::send,
-        )
-        voiceDeadlineMonitor = VoiceDeadlineMonitor(voiceController, voiceScope)
-        voiceController.initialize()
+        val voiceHolder = ViewModelProvider(this)[VoiceHolderViewModel::class.java]
+        voiceController = voiceHolder.voiceController ?: VoiceAssistantController(
+            AndroidSpeechRecognitionEngine(applicationContext),
+            AndroidTextToSpeechEngine(applicationContext),
+            model::send,
+        ).also { created ->
+            voiceHolder.voiceController = created
+            voiceHolder.voiceDeadlineMonitor = VoiceDeadlineMonitor(created, voiceHolder.voiceScope)
+            created.initialize()
+        }
+        val voiceDeadlineMonitor = voiceHolder.voiceDeadlineMonitor!!
         setContent {
             val themeMode by themeModel.themeMode.collectAsState()
             val voicePreferences by voicePreferencesModel.preferences.collectAsState()
@@ -111,9 +134,15 @@ class MainActivity : ComponentActivity() {
                             voiceDeadlineMonitor = voiceDeadlineMonitor,
                             voicePreferences = voicePreferences,
                             onVoicePreferencesChanged = { preferences ->
-                                voicePreferencesModel.setLanguage(preferences.languageTag)
-                                voicePreferencesModel.setSpeechRate(preferences.speechRate)
-                                voicePreferencesModel.setVoice(preferences.voiceName)
+                                if (preferences.languageTag != voicePreferences.languageTag) {
+                                    voicePreferencesModel.setLanguage(preferences.languageTag)
+                                }
+                                if (preferences.speechRate != voicePreferences.speechRate) {
+                                    voicePreferencesModel.setSpeechRate(preferences.speechRate)
+                                }
+                                if (preferences.voiceName != voicePreferences.voiceName) {
+                                    voicePreferencesModel.setVoice(preferences.voiceName)
+                                }
                             },
                         )
                     }
@@ -123,13 +152,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() { super.onResume(); if (::voiceController.isInitialized) voiceController.onHostResumed() }
-    override fun onPause() { if (::voiceController.isInitialized) voiceController.onHostPaused(); super.onPause() }
-    override fun onDestroy() {
-        if (::voiceDeadlineMonitor.isInitialized) voiceDeadlineMonitor.stop()
-        voiceScope.cancel()
-        if (::voiceController.isInitialized) voiceController.release()
-        super.onDestroy()
+    override fun onPause() {
+        // Rotation pauses the old Activity instance but is not backgrounding:
+        // the ViewModel-held controller keeps its session through it.
+        if (::voiceController.isInitialized) {
+            voiceController.onHostPaused(changingConfigurations = isChangingConfigurations)
+        }
+        super.onPause()
     }
+    // No onDestroy release: VoiceHolderViewModel.onCleared releases the
+    // engines when the Activity is really finishing, not on rotation.
 }
 
 @Composable
@@ -164,9 +196,29 @@ private fun AssistantApp(
     voicePreferences: VoicePreferences,
     onVoicePreferencesChanged: (VoicePreferences) -> Unit,
 ) {
+    // Switching conversations resets voice first: an awaiting turn from the
+    // previous conversation must never speak the newly opened one's last
+    // reply, and Repeat must not replay across conversations. The explicit
+    // wrappers below stop voice before the switch; this effect also covers
+    // switches initiated inside ChatModel (e.g. delete-active opens another).
+    LaunchedEffect(model.activeConversationId) {
+        voiceController.onConversationChanged(model.activeConversationId)
+    }
     val lastMessage = model.messages.lastOrNull()
     LaunchedEffect(lastMessage?.id, lastMessage?.status, lastMessage?.content) {
-        lastMessage?.let { voiceController.onAssistantUpdate(it.status, it.content, it.note) }
+        lastMessage?.let {
+            voiceController.onAssistantUpdate(
+                status = it.status,
+                text = it.content,
+                note = it.note,
+                // Reply-language hint: manual preference first, then the
+                // detected conversation language. The controller still
+                // detects on the reply text itself and lets that win.
+                languageHint = model.uiState.preferredLanguage
+                    .takeIf { lang -> lang != ai.shyly.assistant.language.AssistantLanguage.UNKNOWN }
+                    ?: model.uiState.currentLanguage,
+            )
+        }
     }
     LaunchedEffect(
         voiceController.state,
@@ -220,10 +272,19 @@ private fun AssistantApp(
         onSend = model::send,
         onStop = model::stop,
         onRetry = model::retry,
-        onNewConversation = model::createConversation,
-        onOpenConversation = model::openConversation,
+        onNewConversation = {
+            voiceController.stopAll()
+            model.createConversation()
+        },
+        onOpenConversation = { id ->
+            if (id != model.activeConversationId) voiceController.stopAll()
+            model.openConversation(id)
+        },
         onRenameConversation = model::renameConversation,
-        onDeleteConversation = model::deleteConversation,
+        onDeleteConversation = { id ->
+            if (id == model.activeConversationId) voiceController.stopAll()
+            model.deleteConversation(id)
+        },
         onSignOut = {
             voiceController.stopAll()
             model.signOut()
@@ -256,7 +317,9 @@ private fun AuthenticationScreen(
     onThemeModeSelected: (ShylyThemeMode) -> Unit,
 ) {
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // Plain remember: the password must not be written to saved instance
+    // state, where it could survive process death.
+    var password by remember { mutableStateOf("") }
     var createAccount by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         val panelWidth = minOf(maxWidth - 36.dp, 520.dp)

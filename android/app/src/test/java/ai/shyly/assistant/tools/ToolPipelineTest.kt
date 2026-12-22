@@ -163,7 +163,7 @@ class ToolPipelineTest {
         val tool = TestTool()
         val subject = pipeline(ToolRegistry(listOf(tool)))
         repeat(3) {
-            val result = subject.execute(listOf(request(id = "call_$it")))
+            val result = subject.execute(listOf(request(id = "call_$it", value = "x$it")))
             assertEquals(null, result.fatalReason)
         }
         assertEquals(3, tool.executions)

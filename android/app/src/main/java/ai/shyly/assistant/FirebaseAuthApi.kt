@@ -2,6 +2,7 @@ package ai.shyly.assistant
 
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -12,18 +13,108 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 
-internal data class FirebaseUserSession(val idToken: String, val localId: String)
+/**
+ * A Firebase session. [refreshToken] and [expiresAtEpochMs] come from the
+ * Identity Toolkit `refreshToken`/`expiresIn` fields (or the secure-token
+ * endpoint's snake_case equivalents) so the session can be persisted in
+ * encrypted storage and refreshed instead of dying at the ~1h ID-token expiry.
+ * Tokens must never be logged or written to plain preferences.
+ */
+internal data class FirebaseUserSession(
+    val idToken: String,
+    val localId: String,
+    val refreshToken: String = "",
+    val expiresAtEpochMs: Long = 0L,
+) {
+    /** True when the ID token is expired or within [skewMs] of expiring. */
+    fun needsRefresh(nowMs: Long, skewMs: Long = SessionRefreshPolicy.REFRESH_SKEW_MS): Boolean =
+        SessionRefreshPolicy.needsRefresh(expiresAtEpochMs, nowMs, skewMs)
+}
+
+/** Pure expiry decisions, kept separate so they are directly unit-testable. */
+internal object SessionRefreshPolicy {
+    /** Refresh this long before the ID token actually expires. */
+    const val REFRESH_SKEW_MS = 5 * 60 * 1000L
+
+    /** Unknown expiry (0) is treated as needing a refresh. */
+    fun needsRefresh(expiresAtEpochMs: Long, nowMs: Long, skewMs: Long = REFRESH_SKEW_MS): Boolean =
+        expiresAtEpochMs <= 0L || nowMs >= expiresAtEpochMs - skewMs
+
+    /** Delay until a proactive refresh is due; never negative. */
+    fun refreshDelayMs(expiresAtEpochMs: Long, nowMs: Long, skewMs: Long = REFRESH_SKEW_MS): Long =
+        if (expiresAtEpochMs <= 0L) 0L else (expiresAtEpochMs - skewMs - nowMs).coerceAtLeast(0L)
+
+    fun expiresAt(nowMs: Long, expiresInSeconds: Long): Long =
+        if (expiresInSeconds <= 0L) 0L else nowMs + expiresInSeconds * 1000L
+}
 
 internal class FirebaseAuthApi(
     private val client: OkHttpClient,
     private val apiKey: String,
     private val baseUrl: HttpUrl = IDENTITY_TOOLKIT_URL.toHttpUrl(),
+    private val secureTokenBaseUrl: HttpUrl = SECURE_TOKEN_URL.toHttpUrl(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     fun signIn(email: String, password: String, callback: (FirebaseUserSession?, String?) -> Unit): Call =
         authenticate("accounts:signInWithPassword", email, password, callback)
 
     fun signUp(email: String, password: String, callback: (FirebaseUserSession?, String?) -> Unit): Call =
         authenticate("accounts:signUp", email, password, callback)
+
+    /**
+     * Exchanges a refresh token for a fresh ID token via the secure-token
+     * endpoint. The callback's third value is true only for permanent
+     * failures (revoked/expired refresh token, disabled/deleted user) where
+     * the stored session must be discarded; transient network/server
+     * failures keep the stored session for a later retry.
+     */
+    fun refresh(
+        refreshToken: String,
+        callback: (session: FirebaseUserSession?, error: String?, permanentFailure: Boolean) -> Unit,
+    ): Call {
+        val body = FormBody.Builder()
+            .add("grant_type", "refresh_token")
+            .add("refresh_token", refreshToken)
+            .build()
+        val url = secureTokenBaseUrl.newBuilder().addPathSegment("token")
+            .addQueryParameter("key", apiKey).build()
+        val call = client.newCall(Request.Builder().url(url).post(body).build())
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                callback(null, "Couldn't connect to refresh your session. Check your internet connection and try again.", false)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                var session: FirebaseUserSession? = null
+                var error: String? = null
+                var permanent = false
+                runCatching {
+                    response.use {
+                        val json = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+                        if (!it.isSuccessful) {
+                            val code = json?.optJSONObject("error")?.optString("message").orEmpty()
+                                .substringBefore(':').trim()
+                            permanent = code in PERMANENT_REFRESH_ERRORS
+                            error = if (permanent) {
+                                "Your session has expired. Sign in again."
+                            } else {
+                                "Couldn't refresh your session. Please try again."
+                            }
+                        } else {
+                            session = parseRefreshResponse(json, nowMs())
+                            if (session == null) error = "Firebase returned an incomplete session response. Please try again."
+                        }
+                    }
+                }.onFailure {
+                    session = null
+                    error = "Couldn't read Firebase's response. Please try again."
+                    permanent = false
+                }
+                callback(session, error, permanent)
+            }
+        })
+        return call
+    }
 
     private fun authenticate(
         endpoint: String,
@@ -52,12 +143,11 @@ internal class FirebaseAuthApi(
                         if (!it.isSuccessful) {
                             null to readableError(json?.optJSONObject("error")?.optString("message").orEmpty(), endpoint)
                         } else {
-                            val idToken = json?.optString("idToken").orEmpty()
-                            val localId = json?.optString("localId").orEmpty()
-                            if (idToken.isBlank() || localId.isBlank()) {
+                            val session = parseAuthResponse(json, nowMs())
+                            if (session == null) {
                                 null to "Firebase returned an incomplete authentication response. Please try again."
                             } else {
-                                FirebaseUserSession(idToken, localId) to null
+                                session to null
                             }
                         }
                     }
@@ -83,8 +173,52 @@ internal class FirebaseAuthApi(
         else "Sign-in failed. Check your email and password, then try again."
     }
 
-    private companion object {
-        const val IDENTITY_TOOLKIT_URL = "https://identitytoolkit.googleapis.com/v1/"
+    companion object {
+        private const val IDENTITY_TOOLKIT_URL = "https://identitytoolkit.googleapis.com/v1/"
+        private const val SECURE_TOKEN_URL = "https://securetoken.googleapis.com/v1/"
+
+        private val PERMANENT_REFRESH_ERRORS = setOf(
+            "TOKEN_EXPIRED",
+            "INVALID_REFRESH_TOKEN",
+            "USER_DISABLED",
+            "USER_NOT_FOUND",
+            "INVALID_GRANT",
+        )
+
+        /** Identity Toolkit shape: idToken/localId/refreshToken/expiresIn (string seconds). */
+        internal fun parseAuthResponse(json: JSONObject?, nowMs: Long): FirebaseUserSession? {
+            if (json == null) return null
+            val idToken = json.optString("idToken")
+            val localId = json.optString("localId")
+            if (idToken.isBlank() || localId.isBlank()) return null
+            return FirebaseUserSession(
+                idToken = idToken,
+                localId = localId,
+                refreshToken = json.optString("refreshToken"),
+                expiresAtEpochMs = SessionRefreshPolicy.expiresAt(nowMs, parseExpiresIn(json.opt("expiresIn"))),
+            )
+        }
+
+        /** Secure-token shape: id_token/user_id/refresh_token/expires_in (string seconds). */
+        internal fun parseRefreshResponse(json: JSONObject?, nowMs: Long): FirebaseUserSession? {
+            if (json == null) return null
+            val idToken = json.optString("id_token")
+            val localId = json.optString("user_id")
+            if (idToken.isBlank() || localId.isBlank()) return null
+            return FirebaseUserSession(
+                idToken = idToken,
+                localId = localId,
+                refreshToken = json.optString("refresh_token"),
+                expiresAtEpochMs = SessionRefreshPolicy.expiresAt(nowMs, parseExpiresIn(json.opt("expires_in"))),
+            )
+        }
+
+        /** Firebase sends expiresIn as a string; accept a JSON number too. */
+        internal fun parseExpiresIn(raw: Any?): Long = when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
     }
 }
 

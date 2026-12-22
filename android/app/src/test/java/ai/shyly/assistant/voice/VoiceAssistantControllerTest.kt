@@ -486,13 +486,149 @@ class VoiceAssistantControllerTest {
         assertEquals(0, output.speechCount)
     }
 
+    @Test fun replyLanguageReachesSpeechOutput() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.updateSettings(VoiceSettings(languageTag = "en", voiceName = "en"))
+        controller.startListening("en")
+        speech.listener!!.onFinal("Mujhe nahi pata")
+        controller.onAssistantUpdate(Status.COMPLETE, "मुझे नहीं पता क्या करना है")
+        // Hindi reply: Hindi tag, and the English chosen voice is dropped.
+        assertEquals("hi", output.lastSettings?.languageTag)
+        assertEquals("", output.lastSettings?.voiceName)
+
+        controller.startListening("hi")
+        speech.listener!!.onFinal("What is the weather?")
+        controller.onAssistantUpdate(Status.COMPLETE, "It is sunny today.")
+        assertEquals("en", output.lastSettings?.languageTag)
+    }
+
+    @Test fun typedTurnClearsStaleErrorAndInterruptsSpeech() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.microphonePermissionDenied()
+        assertEquals(VoiceState.ERROR, controller.state)
+        controller.onTypedTurnStarted()
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals("", controller.errorMessage)
+
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        controller.onTypedTurnStarted()
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertTrue(output.stopCount >= 1)
+    }
+
+    @Test fun startRequestedWhilePausedRunsOnResume() {
+        // First permission grant: callback arrives before onResume.
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true })
+        controller.onHostPaused()
+        controller.startListening("ne")
+        assertEquals(0, speech.startCount)
+        controller.onHostResumed()
+        assertEquals(1, speech.startCount)
+        assertEquals("ne", speech.lastLanguageTag)
+        assertEquals(VoiceState.LISTENING, controller.state)
+    }
+
+    @Test fun replyCompletedWhileAwayIsSpokenOnPromptResumeOnly() {
+        var now = 10_000L
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true }, clockMs = { now })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onHostPaused()
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello there")
+        assertEquals(0, output.speechCount)
+        now += 5_000L
+        controller.onHostResumed()
+        assertEquals(1, output.speechCount)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+    }
+
+    @Test fun staleQueuedReplyIsNotSpokenOnLateResume() {
+        var now = 10_000L
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true }, clockMs = { now })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onHostPaused()
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello there")
+        now += VoiceAssistantController.PENDING_SPEECH_WINDOW_MS + 1
+        controller.onHostResumed()
+        assertEquals(0, output.speechCount)
+        assertEquals(VoiceState.IDLE, controller.state)
+    }
+
+    @Test fun interruptionReasonIsSurfacedWithoutErrorState() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello")
+        output.listener!!.onInterrupted("Speech was interrupted by another app.")
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals("Speech was interrupted by another app.", controller.errorMessage)
+        controller.clearError()
+        assertEquals("", controller.errorMessage)
+    }
+
+    @Test fun stopAllClearsDeferredStartAndQueuedSpeech() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.onHostPaused()
+        controller.startListening("hi")
+        controller.stopAll()
+        controller.onHostResumed()
+        assertEquals(0, speech.startCount)
+        assertEquals(VoiceState.IDLE, controller.state)
+    }
+
+    @Test fun conversationSwitchResetsVoiceButFirstObservationDoesNot() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.onConversationChanged("conv-1")
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        // Recomposition/rotation re-observing the same conversation: no reset.
+        controller.onConversationChanged("conv-1")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        // A real switch kills the awaiting turn; its reply is never spoken.
+        controller.onConversationChanged("conv-2")
+        assertEquals(VoiceState.IDLE, controller.state)
+        controller.onAssistantUpdate(Status.COMPLETE, "Old conversation reply")
+        assertEquals(0, output.speechCount)
+        assertEquals("", controller.responseText)
+    }
+
     private class FakeSpeech : SpeechRecognitionPort {
         override var available = true
         var listener: SpeechRecognitionPort.Listener? = null
         var startCount = 0
         var cancelCount = 0
         var releaseCount = 0
-        override fun start(languageTag: String, listener: SpeechRecognitionPort.Listener) { startCount++; this.listener = listener }
+        var lastLanguageTag = ""
+        override fun start(languageTag: String, listener: SpeechRecognitionPort.Listener) {
+            startCount++; lastLanguageTag = languageTag; this.listener = listener
+        }
         override fun stop() = Unit
         override fun cancel() { cancelCount++ }
         override fun supportedLanguages(callback: (List<String>) -> Unit) { callback(listOf("en-US")) }
@@ -507,11 +643,12 @@ class VoiceAssistantControllerTest {
         var stopCount = 0
         var releaseCount = 0
         var lastText = ""
+        var lastSettings: VoiceSettings? = null
         var listener: SpeechOutputPort.Listener? = null
         override fun initialize(callback: (Boolean) -> Unit) = callback(ready)
         override fun voices() = listOf(VoiceChoice("en", "en-US", "English"))
         override fun speak(text: String, settings: VoiceSettings, listener: SpeechOutputPort.Listener) {
-            speechCount++; lastText = text; this.listener = listener
+            speechCount++; lastText = text; lastSettings = settings; this.listener = listener
         }
         override fun pause(): Boolean { pauseCount++; return true }
         override fun resume(): Boolean { resumeCount++; return true }

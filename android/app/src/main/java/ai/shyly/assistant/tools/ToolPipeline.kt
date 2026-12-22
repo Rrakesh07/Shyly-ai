@@ -144,6 +144,7 @@ internal class ToolPipeline(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private var roundsExecuted = 0
+    private val completedSignatures = mutableSetOf<String>()
 
     fun roundsExecuted(): Int = roundsExecuted
 
@@ -246,6 +247,17 @@ internal class ToolPipeline(
                 continue
             }
             val budget = minOf(perCallTimeoutMs, remaining)
+            // Duplicate side-effect prevention: never run the identical
+            // tool+arguments twice in one turn, even across rounds.
+            val signature = ready.tool.name + "|" + ready.arguments.asJson().toString()
+            if (signature in completedSignatures) {
+                outcomes[ready.call.id] = ToolOutcome(
+                    ready.call, success = true,
+                    message = "That exact action was already completed in this turn, so it was not run again.",
+                    executed = false, kind = ToolOutcomeKind.COMPLETED,
+                )
+                continue
+            }
 
             // Write-ahead journal: durable STARTED marker BEFORE any side effect.
             // If this fails, the tool must not run (fail closed).
@@ -305,6 +317,9 @@ internal class ToolPipeline(
                 onActivity(null)
             }
             outcomes[ready.call.id] = outcome
+            if (outcome.kind == ToolOutcomeKind.COMPLETED) {
+                completedSignatures += ready.tool.name + "|" + ready.arguments.asJson().toString()
+            }
             recordOutcomeQuietly(handle, outcome)
         }
 
@@ -361,14 +376,16 @@ internal class ToolPipeline(
 
     /** User-facing summary; values are bounded and never contain protocol JSON. */
     private fun describe(args: ToolArguments): String = args.entries().entries.joinToString("; ") { (name, value) ->
+        // Full values: the user must see exactly what they are approving
+        // (e.g. the whole URL), not a truncated prefix.
         val shown = when (value) {
-            is ToolValue.Text -> value.value.take(60)
+            is ToolValue.Text -> value.value
             is ToolValue.Decimal -> value.value.toString()
             is ToolValue.Whole -> value.value.toString()
             is ToolValue.Flag -> value.value.toString()
         }
         "$name: $shown"
-    }.take(300)
+    }.take(2000)
 
     companion object {
         const val MAX_TOOL_ROUNDS = 3

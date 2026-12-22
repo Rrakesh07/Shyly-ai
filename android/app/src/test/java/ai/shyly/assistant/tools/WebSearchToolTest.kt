@@ -11,7 +11,8 @@ class WebSearchToolTest {
     @Test
     fun toolNameAndSchemaAreRegistered() {
         val registry = ToolRegistry.production(fakeDeps())
-        assertTrue(registry.isAvailable("web_search"))
+        // Not advertised until a genuine search provider is configured.
+        assertFalse(registry.isAvailable("web_search"))
         assertTrue(TOOL_NAME_PATTERN.matches("web_search"))
     }
 

@@ -104,6 +104,30 @@ interface ActionExecutionDao {
 
     @Query("DELETE FROM action_executions WHERE conversationId = :conversationId")
     suspend fun clearForConversation(conversationId: String)
+
+    /**
+     * Age-based pruning for read-only tools only (DATA-2). Keep the tool
+     * list in sync with [JournalRetentionPolicy.READ_ONLY_TOOL_NAMES].
+     */
+    @Query("DELETE FROM action_executions WHERE executedAt < :cutoffMs AND status IN ('COMPLETED', 'FAILED') AND toolName IN ('get_weather', 'translate_text', 'web_search')")
+    suspend fun pruneReadOnlyTerminal(cutoffMs: Long): Int
+}
+
+/**
+ * Which journal rows may be pruned by age. Only terminal rows for read-only
+ * tools: they carry no side effect to protect against repeating, and their
+ * arguments (cities, translated text, search queries) should not be kept
+ * forever. STARTED/TIMEOUT/CANCELLED and every side-effecting tool row are
+ * retained until the conversation is deleted.
+ */
+internal object JournalRetentionPolicy {
+    const val READ_ONLY_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+    val READ_ONLY_TOOL_NAMES = setOf("get_weather", "translate_text", "web_search")
+
+    fun shouldPrune(toolName: String, status: String, executedAtMs: Long, nowMs: Long): Boolean =
+        toolName in READ_ONLY_TOOL_NAMES &&
+            (status == ActionExecutionStatus.COMPLETED || status == ActionExecutionStatus.FAILED) &&
+            executedAtMs < nowMs - READ_ONLY_RETENTION_MS
 }
 
 /**

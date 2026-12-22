@@ -10,11 +10,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,7 +30,6 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import ai.shyly.assistant.assistant.OrbEmotion
-import ai.shyly.assistant.ui.theme.ShylyPalette
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -45,17 +46,32 @@ internal fun ShylyOrb(
     modifier: Modifier = Modifier,
     audioLevel: Float = 0f,
 ) {
+    // Respect the system animator-duration scale: 0 means the user asked
+    // for reduced motion, so ambient float/blink/orbit animations stop
+    // (state colours, face and real audio-level response remain).
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
     val transition = rememberInfiniteTransition(label = "shyly orb ambient")
-    val floatPhase by transition.animateFloat(
+    val animatedPhase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "float",
     )
+    val floatPhase = if (reducedMotion) 0.5f else animatedPhase
     // Blink: most of the time eyes are open; brief dips close them.
     val blinkProgress = remember { Animatable(1f) }
-    LaunchedEffect(emotion) {
+    LaunchedEffect(emotion, reducedMotion) {
         blinkProgress.snapTo(1f)
+        if (reducedMotion) return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(if (emotion == OrbEmotion.THINKING) 1800L else 3400L)
             blinkProgress.animateTo(0.08f, tween(90))
@@ -229,18 +245,18 @@ private fun DrawScope.drawFace(emotion: OrbEmotion, center: Offset, radius: Floa
     val eyeHBase = radius * 0.30f
     val eyeColor = Color.White.copy(alpha = 0.96f)
 
-    // Eye shape per emotion: (heightFactor, tiltDeg, verticalOffsetFactor, widthFactor)
-    data class EyeSpec(val h: Float, val tilt: Float, val dy: Float, val w: Float)
+    // Eye shape per emotion: (heightFactor, verticalOffsetFactor, widthFactor)
+    data class EyeSpec(val h: Float, val dy: Float, val w: Float)
     fun spec() = when (emotion) {
-        OrbEmotion.IDLE -> EyeSpec(1f, 0f, 0f, 1f)
-        OrbEmotion.LISTENING -> EyeSpec(1.15f, 0f, -0.02f, 1.05f)
-        OrbEmotion.THINKING -> EyeSpec(0.72f, 0f, 0.03f, 0.95f) // eyes drifted up in thought
-        OrbEmotion.ACTING -> EyeSpec(0.86f, 0f, -0.01f, 1.02f) // focused on the action
-        OrbEmotion.SPEAKING -> EyeSpec(0.9f, 0f, 0f, 1f)
-        OrbEmotion.HAPPY -> EyeSpec(0.62f, 0f, -0.04f, 1.12f) // smiling crescents
-        OrbEmotion.SAD -> EyeSpec(0.85f, 0f, 0.05f, 1f)
-        OrbEmotion.CONFUSED -> EyeSpec(0.9f, 0f, 0f, 1f)
-        OrbEmotion.ERROR -> EyeSpec(0.8f, 0f, 0.02f, 1f)
+        OrbEmotion.IDLE -> EyeSpec(1f, 0f, 1f)
+        OrbEmotion.LISTENING -> EyeSpec(1.15f, -0.02f, 1.05f)
+        OrbEmotion.THINKING -> EyeSpec(0.72f, 0.03f, 0.95f) // eyes drifted up in thought
+        OrbEmotion.ACTING -> EyeSpec(0.86f, -0.01f, 1.02f) // focused on the action
+        OrbEmotion.SPEAKING -> EyeSpec(0.9f, 0f, 1f)
+        OrbEmotion.HAPPY -> EyeSpec(0.62f, -0.04f, 1.12f) // smiling crescents
+        OrbEmotion.SAD -> EyeSpec(0.85f, 0.05f, 1f)
+        OrbEmotion.CONFUSED -> EyeSpec(0.9f, 0f, 1f)
+        OrbEmotion.ERROR -> EyeSpec(0.8f, 0.02f, 1f)
     }
     val s = spec()
     val eyeH = eyeHBase * s.h * blink.coerceIn(0.08f, 1f)
@@ -284,12 +300,14 @@ private fun DrawScope.drawFace(emotion: OrbEmotion, center: Offset, radius: Floa
             // One brow raised: left eye slightly higher and tilted.
             drawEye(Offset(center.x - eyeDx, eyeY - radius * 0.04f), tilt = -8f)
             drawEye(Offset(center.x + eyeDx, eyeY + radius * 0.02f), tilt = 4f)
+            drawMouth(emotion, center, radius, level)
         }
         OrbEmotion.SAD -> {
             // Inner brows angled up toward centre (gentle concern).
             drawEye(Offset(center.x - eyeDx, eyeY), tilt = 10f)
             drawEye(Offset(center.x + eyeDx, eyeY), tilt = -10f)
             drawSadBrows(center, radius, eyeY, eyeDx)
+            drawMouth(emotion, center, radius, level)
         }
         OrbEmotion.ERROR -> {
             drawEye(Offset(center.x - eyeDx, eyeY), tilt = 0f)
@@ -350,8 +368,23 @@ private fun DrawScope.drawMouth(emotion: OrbEmotion, center: Offset, radius: Flo
             }
             drawPath(path, mouthColor, style = Stroke(width = radius * 0.065f, cap = StrokeCap.Round))
         }
+        OrbEmotion.CONFUSED -> {
+            // Small wavy mouth: unsure, not smiling.
+            val path = Path().apply {
+                moveTo(center.x - radius * 0.16f, mouthY)
+                quadraticBezierTo(
+                    center.x - radius * 0.08f, mouthY - radius * 0.09f,
+                    center.x, mouthY,
+                )
+                quadraticBezierTo(
+                    center.x + radius * 0.08f, mouthY + radius * 0.09f,
+                    center.x + radius * 0.16f, mouthY,
+                )
+            }
+            drawPath(path, mouthColor, style = Stroke(width = radius * 0.065f, cap = StrokeCap.Round))
+        }
         else -> {
-            // Idle/listening/thinking/confused: soft small smile.
+            // Idle/listening/thinking: soft small smile.
             val path = Path().apply {
                 moveTo(center.x - radius * 0.15f, mouthY)
                 quadraticBezierTo(center.x, mouthY + radius * 0.13f, center.x + radius * 0.15f, mouthY)

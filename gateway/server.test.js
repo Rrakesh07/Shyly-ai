@@ -391,3 +391,17 @@ test('rejects forged, orphaned or incomplete tool rounds', async t => {
   assert.equal((await request(port, { messages: [user, ...tooMany], tools: [weatherTool()] })).status, 400);
   assert.equal(hits, 0);
 });
+
+test('health check answers for localhost Host when bound publicly', async t => {
+  const gateway = createGateway(testConfig(), authenticateTestUser, () => {});
+  gateway.listen(0, '0.0.0.0');
+  await once(gateway, 'listening');
+  t.after(async () => { await close(gateway); });
+  const port = gateway.address().port;
+  const result = await new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port, path: '/healthz', headers: { host: `localhost:${port}` } }, res => {
+      let text = ''; res.setEncoding('utf8'); res.on('data', x => text += x); res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    }).on('error', reject);
+  });
+  assert.deepEqual(result, { status: 200, body: { status: 'ok' } });
+});

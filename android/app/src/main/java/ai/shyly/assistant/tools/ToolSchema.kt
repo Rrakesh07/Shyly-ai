@@ -169,7 +169,7 @@ internal class ToolSchema(val parameters: List<ToolParameter>) {
         const val MAX_PARAMETERS = 32
         const val MAX_DESCRIPTION_LENGTH = 256
         const val DEFAULT_STRING_LENGTH = 512
-        const val MAX_RESULT_CHARS = 512
+        const val MAX_RESULT_CHARS = 2000
     }
 }
 

@@ -27,6 +27,8 @@ import ai.shyly.assistant.assistant.OrbStateResolver
 import ai.shyly.assistant.assistant.StopDisposition
 import ai.shyly.assistant.assistant.TurnExecutionPolicy
 import ai.shyly.assistant.assistant.TurnRetryPolicy
+import ai.shyly.assistant.data.auth.SecureSessionStore
+import ai.shyly.assistant.data.auth.StoredSession
 import ai.shyly.assistant.data.memory.AssistantMemory
 import ai.shyly.assistant.data.personalization.AssistantPersonalization
 import ai.shyly.assistant.data.personalization.accountPreferencesName
@@ -62,6 +64,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,9 +84,22 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private val persistenceMutex = Mutex()
     private var accountId: String? = null
     private var token = ""
+    private var refreshToken = ""
+    private var tokenExpiresAtMs = 0L
     var signedIn by mutableStateOf(false); private set
     var userEmail by mutableStateOf(""); private set
     var signingIn by mutableStateOf(false); private set
+    /** True while a persisted session is being restored on start (AUTH-1). */
+    var restoringSession by mutableStateOf(false); private set
+    /**
+     * Incremented whenever the conversation context changes under the voice
+     * layer (open/create/sign-out) so it can stop listening/playback and drop
+     * any stale transcript or reply (H5). UI wiring: observe this in a
+     * LaunchedEffect and call voiceController.stopAll() when it changes.
+     */
+    var voiceResetSignal by mutableStateOf(0L); private set
+    /** Memory facts left out of the most recent request by the guidance budget (GW-2). */
+    var memoryFactsOmitted by mutableStateOf(0); private set
     var loginError by mutableStateOf(""); private set
     var storageError by mutableStateOf(""); private set
     var conversations by mutableStateOf(emptyList<ConversationEntity>()); private set
@@ -91,6 +107,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     var messages by mutableStateOf(emptyList<Message>()); private set
     internal var assistantPersonalization by mutableStateOf(AssistantPersonalization()); private set
     internal var assistantMemory by mutableStateOf(AssistantMemory()); private set
+    /**
+     * Language of the current conversation, exposed for TTS wiring: speak
+     * replies with this language (falling back to the voice preference when
+     * UNKNOWN). Also mirrored into [uiState].
+     */
     internal var currentLanguage by mutableStateOf(AssistantLanguage.UNKNOWN); private set
     internal var uiState by mutableStateOf(AssistantUiState()); private set
     private var voiceStateForUi = VoiceState.IDLE
@@ -98,6 +119,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private var voiceErrorForUi = ""
     private var responseTextForUi = ""
     private var loginCall: Call? = null
+    private val sessionStore = SecureSessionStore(app)
+    private val refreshMutex = Mutex()
+    private var refreshJob: Job? = null
+    private var restoreJob: Job? = null
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
         .followSslRedirects(false).retryOnConnectionFailure(false).readTimeout(120, TimeUnit.SECONDS).build()
@@ -131,6 +156,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private var lastPersistedStreamLength = 0
     private var lastPersistedStreamAt = 0L
 
+    init {
+        restorePersistedSession()
+    }
+
     fun signIn(email: String, password: String) = authenticate(email, password, createAccount = false)
     fun signUp(email: String, password: String) = authenticate(email, password, createAccount = true)
     fun clearAuthError() { loginError = "" }
@@ -153,9 +182,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     signingIn = false
                     loginError = error ?: "Authentication failed. Please try again."
                 } else {
+                    persistSession(email.trim(), session)
                     val slot = accountStorageSlot(session.localId)
                     val accountPrefs = getApplication<Application>().getSharedPreferences(accountPreferencesName(session.localId), 0)
-                    loadAccount(slot, accountPrefs, email.trim(), session.idToken)
+                    loadAccount(slot, accountPrefs, email.trim(), session)
                 }
             }
         }
@@ -164,7 +194,150 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         loginCall = call
     }
 
-    private fun loadAccount(id: String, accountPreferences: SharedPreferences, email: String, idToken: String) {
+
+    /** Persists the session encrypted (AUTH-1); never logs or plain-stores tokens. */
+    private fun persistSession(email: String, session: FirebaseUserSession) {
+        if (session.refreshToken.isBlank()) return
+        sessionStore.save(
+            StoredSession(
+                email = email,
+                localId = session.localId,
+                idToken = session.idToken,
+                refreshToken = session.refreshToken,
+                expiresAtEpochMs = session.expiresAtEpochMs,
+            ),
+        )
+    }
+
+    private enum class RefreshOutcome { FRESH, REFRESHED, TRANSIENT_FAILURE, PERMANENT_FAILURE, NO_REFRESH_TOKEN }
+
+    /**
+     * Restores a persisted session on start (AUTH-1): an unexpired ID token
+     * is used directly, an expired/near-expiry one is refreshed first. A
+     * permanent refresh failure discards the stored session; a transient
+     * (network) failure keeps it for the next launch and lets the user sign
+     * in manually meanwhile.
+     */
+    private fun restorePersistedSession() {
+        if (BuildConfig.FIREBASE_KEY.isEmpty()) return
+        val stored = runCatching { sessionStore.load() }.getOrNull() ?: return
+        restoringSession = true
+        signingIn = true
+        restoreJob = viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val session = if (stored.idToken.isNotBlank() &&
+                !SessionRefreshPolicy.needsRefresh(stored.expiresAtEpochMs, now)
+            ) {
+                FirebaseUserSession(stored.idToken, stored.localId, stored.refreshToken, stored.expiresAtEpochMs)
+            } else {
+                when (val outcome = refreshSession(stored.refreshToken)) {
+                    is RefreshAttempt.Success -> outcome.session
+                    RefreshAttempt.PermanentFailure -> {
+                        sessionStore.clear()
+                        restoringSession = false
+                        signingIn = false
+                        loginError = "Your session has expired. Sign in again."
+                        return@launch
+                    }
+                    RefreshAttempt.TransientFailure -> {
+                        restoringSession = false
+                        signingIn = false
+                        loginError = "Couldn't restore your session. Check your connection, or sign in again."
+                        return@launch
+                    }
+                }
+            }
+            // The user may have signed in manually (or out) while restoring.
+            if (signedIn || accountId != null) {
+                restoringSession = false
+                signingIn = false
+                return@launch
+            }
+            persistSession(stored.email, session)
+            val slot = accountStorageSlot(session.localId)
+            val accountPrefs = getApplication<Application>()
+                .getSharedPreferences(accountPreferencesName(session.localId), 0)
+            loadAccount(slot, accountPrefs, stored.email, session)
+        }
+    }
+
+    private sealed interface RefreshAttempt {
+        data class Success(val session: FirebaseUserSession) : RefreshAttempt
+        object TransientFailure : RefreshAttempt
+        object PermanentFailure : RefreshAttempt
+    }
+
+    /** One secure-token exchange; cancellation cancels the HTTP call. */
+    private suspend fun refreshSession(currentRefreshToken: String): RefreshAttempt =
+        suspendCancellableCoroutine { continuation ->
+            val call = authApi.refresh(currentRefreshToken) { session, _, permanent ->
+                if (!continuation.isActive) return@refresh
+                continuation.resume(
+                    when {
+                        session != null -> RefreshAttempt.Success(
+                            // Firebase may omit a rotated refresh token; keep the old one then.
+                            if (session.refreshToken.isBlank()) {
+                                session.copy(refreshToken = currentRefreshToken)
+                            } else session,
+                        )
+                        permanent -> RefreshAttempt.PermanentFailure
+                        else -> RefreshAttempt.TransientFailure
+                    },
+                )
+            }
+            continuation.invokeOnCancellation { call.cancel() }
+        }
+
+    /**
+     * Ensures the ID token is fresh, refreshing proactively when it is near
+     * expiry (or unconditionally when [force] after a gateway 401).
+     * Concurrent callers share one refresh via [refreshMutex].
+     */
+    private suspend fun ensureFreshToken(force: Boolean): RefreshOutcome = refreshMutex.withLock {
+        if (!force && !SessionRefreshPolicy.needsRefresh(tokenExpiresAtMs, System.currentTimeMillis())) {
+            return@withLock RefreshOutcome.FRESH
+        }
+        val currentRefreshToken = refreshToken
+        if (currentRefreshToken.isBlank()) return@withLock RefreshOutcome.NO_REFRESH_TOKEN
+        when (val outcome = refreshSession(currentRefreshToken)) {
+            is RefreshAttempt.Success -> {
+                token = outcome.session.idToken
+                refreshToken = outcome.session.refreshToken
+                tokenExpiresAtMs = outcome.session.expiresAtEpochMs
+                if (userEmail.isNotBlank()) persistSession(userEmail, outcome.session)
+                scheduleProactiveRefresh()
+                RefreshOutcome.REFRESHED
+            }
+            RefreshAttempt.TransientFailure -> RefreshOutcome.TRANSIENT_FAILURE
+            RefreshAttempt.PermanentFailure -> RefreshOutcome.PERMANENT_FAILURE
+        }
+    }
+
+    /** Schedules a refresh shortly before the ID token expires (AUTH-1). */
+    private fun scheduleProactiveRefresh() {
+        refreshJob?.cancel()
+        if (refreshToken.isBlank() || tokenExpiresAtMs <= 0L) return
+        val delayMs = SessionRefreshPolicy.refreshDelayMs(tokenExpiresAtMs, System.currentTimeMillis())
+        refreshJob = viewModelScope.launch {
+            delay(delayMs)
+            if (!signedIn) return@launch
+            when (ensureFreshToken(force = false)) {
+                RefreshOutcome.PERMANENT_FAILURE, RefreshOutcome.NO_REFRESH_TOKEN -> {
+                    signOut()
+                    loginError = TurnExecutionPolicy.SESSION_EXPIRED_MESSAGE
+                }
+                RefreshOutcome.TRANSIENT_FAILURE -> {
+                    // Retry once a minute later; the gateway-401 path and the
+                    // next turn's ensureFreshToken remain as backstops.
+                    delay(60_000L)
+                    if (signedIn) scheduleProactiveRefresh()
+                }
+                else -> scheduleProactiveRefresh() // REFRESHED already rescheduled; harmless to re-arm.
+            }
+        }
+    }
+
+    private fun loadAccount(id: String, accountPreferences: SharedPreferences, email: String, session: FirebaseUserSession) {
         viewModelScope.launch {
             val loaded = try {
                 withContext(Dispatchers.IO) { loadFromRoom(id, accountPreferences) }
@@ -176,10 +349,15 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             actionRanMessageIds.clear()
             runCatching { withContext(Dispatchers.IO) { repository.actionTurnMessageIds(loaded.active.id) } }
                 .onSuccess { actionRanMessageIds.addAll(it) }
+            // DATA-2: old read-only journal rows (weather/translation/search
+            // arguments) are pruned; side-effecting rows are kept.
+            runCatching { withContext(Dispatchers.IO) { repository.pruneReadOnlyJournal() } }
             assistantPersonalization = AssistantPersonalization.decode(accountPreferences.getString(PERSONALIZATION_KEY, null))
             assistantMemory = AssistantMemory.decode(accountPreferences.getString(MEMORY_KEY, null))
             currentLanguage = assistantMemory.preferredLanguage()
-            token = idToken
+            token = session.idToken
+            refreshToken = session.refreshToken
+            tokenExpiresAtMs = session.expiresAtEpochMs
             userEmail = email
             activeConversationId = loaded.active.id
             messages = loaded.messages
@@ -188,7 +366,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             loginError = ""
             prefs.edit().putString(ACTIVE_CONVERSATION_KEY, loaded.active.id).apply()
             signingIn = false
+            restoringSession = false
             signedIn = true
+            scheduleProactiveRefresh()
             refreshUiState()
         }
     }
@@ -279,6 +459,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString(ACTIVE_CONVERSATION_KEY, id).apply()
         storageError = ""
         responseTextForUi = ""
+        voiceResetSignal++
         refreshUiState()
         launchPersistence(emptyList(), id, refreshConversations = true) { repository.createConversation(owner, id, now) }
         return id
@@ -292,6 +473,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         messages = emptyList()
         // A repeat control must not replay the previous conversation's reply.
         responseTextForUi = ""
+        voiceResetSignal++
         refreshUiState()
         prefs.edit().putString(ACTIVE_CONVERSATION_KEY, id).apply()
         viewModelScope.launch {
@@ -307,6 +489,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 // could repeat a side effect.
                 runCatching { withContext(Dispatchers.IO) { repository.actionTurnMessageIds(id) } }
                     .onSuccess { turnIds -> if (accountId == owner && activeConversationId == id) actionRanMessageIds.addAll(turnIds) }
+                // M3: the loaded messages/error must reach uiState, not just
+                // the raw fields, or the orb/error line stays stale.
+                if (accountId == owner && activeConversationId == id) refreshUiState()
             }
         }
     }
@@ -330,23 +515,38 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             persistenceMutex.withLock {
                 val outcome = runCatching { withContext(Dispatchers.IO) {
                     check(repository.delete(owner, id)) { "Conversation no longer exists" }
+                    // DATA-2: a deleted conversation must not survive in the
+                    // recovery snapshot or the legacy history copy.
+                    val editor = accountPreferences.edit().remove(recoveryKey(id))
+                    if (id == "legacy-${owner.take(24)}") {
+                        editor.putBoolean("legacy_chat_deleted", true).remove("history")
+                    }
+                    editor.commit()
                     repository.conversations(owner)
                 } }
                 if (accountId != owner) return@withLock
                 outcome.onSuccess { remaining ->
                     conversations = remaining
-                    if (id == "legacy-${owner.take(24)}") accountPreferences.edit().putBoolean("legacy_chat_deleted", true).apply()
                     if (wasActive) {
                         if (remaining.isEmpty()) createConversation()
                         else openConversation(remaining.first().id)
                     }
-                }.onFailure { storageError = "Couldn't delete this conversation. It remains saved." }
+                    refreshUiState()
+                }.onFailure { storageError = "Couldn't delete this conversation. It remains saved."; refreshUiState() }
             }
         }
     }
 
     fun signOut() {
         loginCall?.cancel(); loginCall = null; signingIn = false
+        restoreJob?.cancel(); restoreJob = null
+        refreshJob?.cancel(); refreshJob = null
+        restoringSession = false
+        // AUTH-2: forget the persisted refresh token (ciphertext + Keystore
+        // key) so sign-out cannot be silently undone by a restart restore.
+        sessionStore.clear()
+        refreshToken = ""; tokenExpiresAtMs = 0L
+        voiceResetSignal++
         stop(); token = ""; userEmail = ""; accountId = null; activeConversationId = null
         signedIn = false; messages = emptyList(); conversations = emptyList(); storageError = ""
         // Do not carry one account's action history into another account.
@@ -452,7 +652,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (!signedIn || accountId == null) return
         val clean = value.sanitized()
         assistantMemory = clean
-        prefs.edit().putString(MEMORY_KEY, clean.encode()).apply()
+        // DATA-4: commit(), not apply(), so a delete-all (or any memory edit)
+        // survives immediate process death. A fully cleared memory removes
+        // the key instead of leaving an encoded empty object behind.
+        if (clean == AssistantMemory()) prefs.edit().remove(MEMORY_KEY).commit()
+        else prefs.edit().putString(MEMORY_KEY, clean.encode()).commit()
         // Clearing the preference resets the active language too: detection
         // on the next send decides again from scratch.
         currentLanguage = clean.preferredLanguage()
@@ -489,18 +693,20 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (!signedIn || accountId == null) return
         val clean = value.sanitized()
         assistantPersonalization = clean
-        prefs.edit().putString(PERSONALIZATION_KEY, clean.encode()).apply()
+        prefs.edit().putString(PERSONALIZATION_KEY, clean.encode()).commit()
     }
 
     fun clearAssistantPersonalization() {
         if (!signedIn || accountId == null) return
-        prefs.edit().remove(PERSONALIZATION_KEY).apply()
+        prefs.edit().remove(PERSONALIZATION_KEY).commit()
         assistantPersonalization = AssistantPersonalization()
     }
 
     fun send(text: String): Boolean {
         if (text.isBlank() || !signedIn || active != null || activeTurn?.isActive == true) return false
         val clean = text.trim()
+        // H4: a stale voice error must not keep showing once the user sends.
+        voiceErrorForUi = ""
         currentLanguage = LanguageDetector.resolvePreferred(
             preferred = assistantMemory.preferredLanguage(),
             detected = LanguageDetector.detect(clean),
@@ -532,6 +738,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             }
             if (accountId != owner || activeConversationId != conversationId) return@launch
             if (messages.lastOrNull()?.id != failed.id) return@launch
+            voiceErrorForUi = ""
             requestReply(messages.dropLast(1), removeMessageId = failed.id)
         }
     }
@@ -542,6 +749,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val history: List<Message>,
         val assistantId: String,
         val guidance: String,
+        // GW-1 budgets shared across the turn's gateway rounds.
+        var remainingGatewayMs: Long = TurnExecutionPolicy.MAX_TURN_GATEWAY_MS,
+        var streamedChars: Int = 0,
+        var separatorPending: Boolean = false,
     )
 
     private sealed interface RoundResult {
@@ -572,11 +783,19 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         launchPersistence(snapshot, conversationId, refreshConversations = true) {
             repository.beginTurn(owner, conversationId, history, assistant, removeMessageId)
         }
-        val guidance = listOfNotNull(
-            assistantPersonalization.requestGuidance().ifBlank { null },
-            LanguageDetector.replyInstruction(currentLanguage).ifBlank { null },
-            memoryGuidance().ifBlank { null },
-        ).joinToString(" ")
+        // GW-2: budget guidance explicitly instead of concatenating and
+        // letting it be silently truncated. The language instruction leads
+        // and is never cut; personalization is small and fixed; memory facts
+        // get whatever budget remains, whole facts only, with the omitted
+        // count exposed for the UI.
+        val languageInstruction = LanguageDetector.replyInstruction(currentLanguage)
+        val personalization = assistantPersonalization.requestGuidance()
+        val memoryBudget = Transcript.GUIDANCE_CHAR_BUDGET -
+            languageInstruction.length - personalization.length - 2
+        val memory = assistantMemory.guidance(memoryBudget.coerceAtLeast(0))
+        memoryFactsOmitted = memory.omitted
+        val guidance = listOf(languageInstruction, personalization, memory.text)
+            .filter { it.isNotBlank() }.joinToString(" ")
         val token = ++turnToken
         val turn = TurnState(token, conversationId, history, assistant.id, guidance)
         activeTurn = viewModelScope.launch {
@@ -614,6 +833,21 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
      * are never shown or persisted.
      */
     private suspend fun runTurn(turn: TurnState) {
+        // AUTH-1: refresh proactively if the ID token is near expiry. A
+        // transient failure still attempts the turn (the 401 path retries
+        // the refresh once); a permanent failure ends the session honestly.
+        when (ensureFreshToken(force = false)) {
+            RefreshOutcome.PERMANENT_FAILURE -> {
+                postAndAwait {
+                    if (turnToken == turn.token) {
+                        signOut()
+                        loginError = TurnExecutionPolicy.SESSION_EXPIRED_MESSAGE
+                    }
+                }
+                return
+            }
+            else -> Unit
+        }
         val definitions = toolRegistry.definitions()
         val tools = definitions.takeIf { it.length() > 0 }
         activeActionTurnId = turn.assistantId
@@ -635,6 +869,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         )
         val protocol = mutableListOf<JSONObject>()
         while (true) {
+            if (turn.remainingGatewayMs <= 0L) {
+                failTurn(turn, TurnExecutionPolicy.TURN_DEADLINE_MESSAGE)
+                return
+            }
             val body = try {
                 Transcript.request(turn.history, turn.guidance, tools, protocol)
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -689,6 +927,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                         failTurn(turn, uncertainMessage, afterActionMessage = uncertainMessage)
                         return
                     }
+                    // Text before a tool call and text after it are separate
+                    // paragraphs, not one run-on bubble (GW-3).
+                    if (round.text.isNotBlank()) turn.separatorPending = true
                     protocol += ToolProtocol.assistantMessage(round.text, result.outcomes.map { it.call })
                     for (outcome in result.outcomes) {
                         protocol += ToolProtocol.toolMessage(outcome.call.id, ToolProtocol.resultText(outcome))
@@ -698,44 +939,101 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun performRound(turn: TurnState, body: RequestBody): RoundResult {
+    /**
+     * One gateway round. On 401 the session is refreshed once and the same
+     * round retried with the new token before giving up (AUTH-1); the
+     * request body is a repeatable string body and a 401 means the gateway
+     * did not process the round, so no tool action can be repeated by this.
+     * The round is bounded by the turn's remaining gateway budget (GW-1):
+     * an OkHttp call timeout aborts a blocked/slow-drip read, and the stream
+     * reader caps lines/chars/deadline.
+     */
+    private suspend fun performRound(
+        turn: TurnState,
+        body: RequestBody,
+        allowAuthRetry: Boolean = true,
+    ): RoundResult {
+        val roundStartedMs = System.currentTimeMillis()
+        val budgetMs = turn.remainingGatewayMs.coerceAtLeast(1L)
         val call = client.newCall(GatewayTransport.postNdjson(BuildConfig.CHAT_URL, token, body))
+        call.timeout().timeout(budgetMs, TimeUnit.MILLISECONDS)
         active = call
+        var recursedForAuthRetry = false
         try {
             val response = withContext(Dispatchers.IO) { call.execute() }
-            response.use {
+            var needsAuthRetry = false
+            val result = response.use {
                 when (TurnExecutionPolicy.classifyHttpStatus(it.code)) {
                     GatewayHttpClass.SESSION_EXPIRED -> {
+                        if (allowAuthRetry) {
+                            // Refresh + retry after this response is closed.
+                            needsAuthRetry = true
+                            return@use RoundResult.SignedOut
+                        }
                         main.post {
                             if (turnToken == turn.token) {
                                 signOut()
                                 loginError = TurnExecutionPolicy.SESSION_EXPIRED_MESSAGE
                             }
                         }
-                        return RoundResult.SignedOut
+                        return@use RoundResult.SignedOut
                     }
                     GatewayHttpClass.FAILURE -> {
-                        return RoundResult.Failed(TurnExecutionPolicy.gatewayFailureMessage(it.code))
+                        return@use RoundResult.Failed(TurnExecutionPolicy.gatewayFailureMessage(it.code))
                     }
                     GatewayHttpClass.SUCCESS -> Unit
                 }
                 val source = it.body?.source() ?: throw IOException("Empty response")
                 val text = StringBuilder()
                 val toolCalls = mutableListOf<ToolCallRequest>()
+                val limits = StreamLimits(
+                    maxDeltaChars = (TurnExecutionPolicy.MAX_TURN_STREAMED_CHARS - turn.streamedChars)
+                        .coerceAtLeast(0),
+                    deadlineNanos = System.nanoTime() +
+                        (budgetMs - (System.currentTimeMillis() - roundStartedMs)).coerceAtLeast(0L) * 1_000_000L,
+                )
                 withContext(Dispatchers.IO) {
-                    readStream(source) { event ->
+                    readStream(source, limits) { event ->
                         when (event) {
                             is GatewayEvent.Delta -> {
                                 text.append(event.text)
-                                val chunk = event.text
-                                main.post { if (isCurrent(turn)) appendToTurn(turn, chunk) }
+                                turn.streamedChars += event.text.length
+                                var chunk = event.text
+                                if (turn.separatorPending && chunk.isNotBlank()) {
+                                    if (!chunk.startsWith("\n")) chunk = "\n\n" + chunk
+                                    turn.separatorPending = false
+                                }
+                                val delivered = chunk
+                                main.post { if (isCurrent(turn)) appendToTurn(turn, delivered) }
                             }
                             is GatewayEvent.ToolCall -> toolCalls += event.call
                             GatewayEvent.Done -> Unit
                         }
                     }
                 }
-                return RoundResult.Completed(text.toString(), toolCalls)
+                RoundResult.Completed(text.toString(), toolCalls)
+            }
+            if (!needsAuthRetry) return result
+            // Charge this attempt's time, then refresh once and retry the
+            // round. The recursive call charges its own time in its finally.
+            turn.remainingGatewayMs =
+                (turn.remainingGatewayMs - (System.currentTimeMillis() - roundStartedMs)).coerceAtLeast(0L)
+            recursedForAuthRetry = true
+            return when (ensureFreshToken(force = true)) {
+                RefreshOutcome.REFRESHED, RefreshOutcome.FRESH ->
+                    performRound(turn, body, allowAuthRetry = false)
+                RefreshOutcome.TRANSIENT_FAILURE -> RoundResult.Failed(
+                    "Your session couldn't be refreshed. Check your connection and try again.",
+                )
+                RefreshOutcome.PERMANENT_FAILURE, RefreshOutcome.NO_REFRESH_TOKEN -> {
+                    main.post {
+                        if (turnToken == turn.token) {
+                            signOut()
+                            loginError = TurnExecutionPolicy.SESSION_EXPIRED_MESSAGE
+                        }
+                    }
+                    RoundResult.SignedOut
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -744,8 +1042,17 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             // coroutine itself was cancelled (user pressed Stop), propagate
             // cancellation instead of turning it into a retryable failure.
             if (!currentCoroutineContext().isActive) throw CancellationException("Cancelled", failure)
-            return RoundResult.Failed(TurnExecutionPolicy.connectionFailureMessage(failure))
+            val elapsedMs = System.currentTimeMillis() - roundStartedMs
+            return if (elapsedMs >= budgetMs) {
+                RoundResult.Failed(TurnExecutionPolicy.TURN_DEADLINE_MESSAGE)
+            } else {
+                RoundResult.Failed(TurnExecutionPolicy.connectionFailureMessage(failure))
+            }
         } finally {
+            if (!recursedForAuthRetry) {
+                turn.remainingGatewayMs =
+                    (turn.remainingGatewayMs - (System.currentTimeMillis() - roundStartedMs)).coerceAtLeast(0L)
+            }
             if (active === call) active = null
         }
     }
@@ -758,13 +1065,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (!isCurrent(turn)) return
         val last = messages.last()
         replaceLast(last.copy(content = last.content + text))
-    }
-
-    private fun memoryGuidance(): String {
-        val memory = assistantMemory
-        if (!memory.enabled || memory.facts.isEmpty()) return ""
-        val facts = memory.facts.entries.joinToString("; ") { "${it.key}: ${it.value}" }
-        return "User-approved remembered facts (use only when relevant, do not recite): $facts."
     }
 
     private fun replaceLast(message: Message) {
@@ -792,7 +1092,28 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 listOf(last.content, appendix).filter { it.isNotBlank() }.joinToString("\n\n")
             }
             toolActivityForUi = null
-            replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
+            if (content.isBlank()) {
+                // GW-3: an empty successful reply is a failure, not a blank
+                // COMPLETE bubble. INTERRUPTED offers Retry unless an action
+                // already ran, in which case it completes with honest wording.
+                if (actionRanMessageIds.contains(turn.assistantId)) {
+                    replaceLast(
+                        last.copy(
+                            content = TurnExecutionPolicy.afterActionMessage(
+                                "The action ran, but the AI service returned an empty reply.",
+                            ),
+                            status = Status.COMPLETE,
+                            note = "",
+                        ),
+                    )
+                } else {
+                    replaceLast(
+                        last.copy(status = Status.INTERRUPTED, note = TurnExecutionPolicy.EMPTY_REPLY_MESSAGE),
+                    )
+                }
+            } else {
+                replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
+            }
         }
     }
 
@@ -811,8 +1132,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             val last = messages.last()
             toolActivityForUi = null
             if (actionRanMessageIds.contains(turn.assistantId)) {
+                // GW-4: report the actual failure reason, not always a lost
+                // connection, plus that the action was not repeated.
                 val suffix = afterActionMessage?.trim()?.ifBlank { null }
-                    ?: TurnExecutionPolicy.LOST_CONNECTION_AFTER_ACTION_MESSAGE
+                    ?: TurnExecutionPolicy.afterActionMessage(message)
                 val content = listOf(last.content, suffix)
                     .filter { it.isNotBlank() }.joinToString("\n\n")
                 replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))
@@ -923,7 +1246,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
 
     override fun onCleared() {
-        loginCall?.cancel(); loginCall = null; stop()
+        loginCall?.cancel(); loginCall = null
+        refreshJob?.cancel(); restoreJob?.cancel()
+        stop()
         super.onCleared()
     }
 
