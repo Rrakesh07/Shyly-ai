@@ -13,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Upsert
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(
     tableName = "conversations",
@@ -96,15 +98,39 @@ interface ChatDao {
     suspend fun clearMessages(conversationId: String)
 }
 
-@Database(entities = [ConversationEntity::class, MessageEntity::class], version = 1, exportSchema = true)
+internal val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `action_executions` (
+                `id` TEXT NOT NULL,
+                `callId` TEXT NOT NULL,
+                `conversationId` TEXT NOT NULL,
+                `turnMessageId` TEXT NOT NULL,
+                `toolName` TEXT NOT NULL,
+                `argumentsJson` TEXT NOT NULL,
+                `status` TEXT NOT NULL,
+                `resultMessage` TEXT NOT NULL,
+                `executedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_action_executions_conversationId` ON `action_executions` (`conversationId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_action_executions_turnMessageId` ON `action_executions` (`turnMessageId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_action_executions_callId` ON `action_executions` (`callId`)")
+    }
+}
+
+@Database(entities = [ConversationEntity::class, MessageEntity::class, ActionExecutionRecord::class], version = 2, exportSchema = true)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
+    abstract fun actionExecutionDao(): ActionExecutionDao
 
     companion object {
         @Volatile private var instance: ChatDatabase? = null
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, ChatDatabase::class.java, "shyly_chats.db")
+                .addMigrations(MIGRATION_1_2)
                 .build()
                 .also { instance = it }
         }

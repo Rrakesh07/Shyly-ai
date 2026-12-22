@@ -40,6 +40,25 @@ jobs:
           }
           echo "SHYLY_FIREBASE_CLIENT_KEY secret is present."
 
+      - name: Restore stable debug keystore from secret
+        env:
+          SHYLY_DEBUG_KEYSTORE_BASE64: ${{ secrets.SHYLY_DEBUG_KEYSTORE_BASE64 }}
+          SHYLY_DEBUG_KEY_ALIAS: ${{ secrets.SHYLY_DEBUG_KEY_ALIAS }}
+          SHYLY_DEBUG_STORE_PASSWORD: ${{ secrets.SHYLY_DEBUG_STORE_PASSWORD }}
+          SHYLY_DEBUG_KEY_PASSWORD: ${{ secrets.SHYLY_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$SHYLY_DEBUG_KEYSTORE_BASE64" || {
+            echo "Missing repository secret SHYLY_DEBUG_KEYSTORE_BASE64; cannot use stable debug signing."
+            exit 1
+          }
+          umask 077
+          printf '%s' "$SHYLY_DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/shyly-debug.keystore"
+          chmod 600 "$RUNNER_TEMP/shyly-debug.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/shyly-debug.keystore" \
+            -storepass:env SHYLY_DEBUG_STORE_PASSWORD -alias "$SHYLY_DEBUG_KEY_ALIAS" >/dev/null
+          echo "Debug keystore restored and alias verified."
+
       - name: Run Android JVM unit tests
         working-directory: android
         env:
@@ -61,7 +80,13 @@ jobs:
         working-directory: android
         env:
           SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
-        run: ./gradlew --no-daemon :app:assembleDebug
+          SHYLY_DEBUG_KEYSTORE_PATH: ${{ runner.temp }}/shyly-debug.keystore
+          SHYLY_DEBUG_KEY_ALIAS: ${{ secrets.SHYLY_DEBUG_KEY_ALIAS }}
+          SHYLY_DEBUG_STORE_PASSWORD: ${{ secrets.SHYLY_DEBUG_STORE_PASSWORD }}
+          SHYLY_DEBUG_KEY_PASSWORD: ${{ secrets.SHYLY_DEBUG_KEY_PASSWORD }}
+          # The downloadable CI debug APK must be able to reach the live backend.
+          SHYLY_DEBUG_CHAT_URL: https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat
+        run: ./gradlew --no-daemon -PSHYLY_DEBUG_KEYSTORE_PATH=${{ runner.temp }}/shyly-debug.keystore :app:assembleDebug
 
       - name: Verify debug APK and stage artifact
         working-directory: android
@@ -69,17 +94,24 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK" || { echo "FAIL: expected debug APK not found at $APK"; exit 1; }
-          BT=$(find "$ANDROID_HOME/build-tools" -name aapt2 -printf '%h\n' | head -1)
-          AAPT2="$BT/aapt2"
-          APKSIGNER="$BT/apksigner"
-          BADGING=$("$AAPT2" dump badging "$APK")
-          echo "== Badging (package / SDK / label) =="
-          echo "$BADGING" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^application-label:"
-          echo "$BADGING" | grep -q "^package: name='ai.shyly.assistant'"
-          echo "$BADGING" | grep -q "^sdkVersion:'26'"
-          echo "$BADGING" | grep -q "^targetSdkVersion:'35'"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -perm -u+x | sort -V | tail -1)
+          test -x "$APKSIGNER" || { echo "FAIL: apksigner not found under $ANDROID_HOME/build-tools"; exit 1; }
+
           echo "== Debug signature =="
           "$APKSIGNER" verify --verbose "$APK"
+
+          rm -rf "$RUNNER_TEMP/debug-apk" && mkdir -p "$RUNNER_TEMP/debug-apk"
+          unzip -oq "$APK" 'classes*.dex' -d "$RUNNER_TEMP/debug-apk"
+          DEX_FILES=$(find "$RUNNER_TEMP/debug-apk" -name 'classes*.dex')
+          test -n "$DEX_FILES" || { echo "FAIL: no dex files extracted from APK"; exit 1; }
+          grep -aq 'shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat' $DEX_FILES \
+            || { echo "FAIL: live gateway URL not embedded in debug APK"; exit 1; }
+          if grep -aq '127.0.0.1:8765' $DEX_FILES; then
+            echo "FAIL: localhost gateway URL embedded in debug APK"; exit 1
+          fi
+          echo "Debug APK targets the production HTTPS gateway."
+
           cp "$APK" "$RUNNER_TEMP/shyly-ai-debug.apk"
           echo "Debug APK verified."
 

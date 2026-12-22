@@ -9,7 +9,7 @@ class VoiceAssistantControllerTest {
         val speech = FakeSpeech()
         val output = FakeOutput()
         val sent = mutableListOf<String>()
-        val controller = VoiceAssistantController(speech, output, sent::add)
+        val controller = VoiceAssistantController(speech, output, { text -> sent.add(text); true })
         controller.initialize()
         controller.startListening("en-US")
         assertEquals(VoiceState.LISTENING, controller.state)
@@ -27,13 +27,13 @@ class VoiceAssistantControllerTest {
     }
 
     @Test fun recognitionErrorsAndPermissionDenialAreReadable() {
-        val denied = VoiceAssistantController(FakeSpeech(), FakeOutput(), {})
+        val denied = VoiceAssistantController(FakeSpeech(), FakeOutput(), { true })
         denied.microphonePermissionDenied()
         assertEquals(VoiceState.ERROR, denied.state)
         assertTrue(denied.errorMessage.contains("permission", ignoreCase = true))
 
         val speech = FakeSpeech()
-        val controller = VoiceAssistantController(speech, FakeOutput(), {})
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true })
         controller.startListening()
         speech.listener!!.onError("No speech matched")
         assertEquals(VoiceState.ERROR, controller.state)
@@ -42,14 +42,14 @@ class VoiceAssistantControllerTest {
 
     @Test fun missingRecognitionServiceAndTtsInitializationFailGracefully() {
         val unavailableSpeech = FakeSpeech().apply { available = false }
-        val controller = VoiceAssistantController(unavailableSpeech, FakeOutput(), {})
+        val controller = VoiceAssistantController(unavailableSpeech, FakeOutput(), { true })
         controller.startListening()
         assertEquals(VoiceState.ERROR, controller.state)
         assertEquals(0, unavailableSpeech.startCount)
 
         val output = FakeOutput().apply { ready = false }
         val speech = FakeSpeech()
-        val noTts = VoiceAssistantController(speech, output, {})
+        val noTts = VoiceAssistantController(speech, output, { true })
         noTts.initialize()
         noTts.startListening()
         speech.listener!!.onFinal("Hello")
@@ -61,7 +61,7 @@ class VoiceAssistantControllerTest {
     @Test fun playbackCanPauseResumeStopAndConsumeRealAudioLevel() {
         val speech = FakeSpeech()
         val output = FakeOutput()
-        val controller = VoiceAssistantController(speech, output, {})
+        val controller = VoiceAssistantController(speech, output, { true })
         controller.initialize()
         controller.startListening()
         speech.listener!!.onFinal("Say hello")
@@ -83,10 +83,35 @@ class VoiceAssistantControllerTest {
         assertEquals(VoiceState.IDLE, controller.state)
     }
 
+    @Test fun repeatWhileSpeakingOrPausedRestartsFromTheBeginning() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say hello")
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello there")
+        assertEquals(1, output.speechCount)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+
+        controller.playResponse()
+        assertEquals(2, output.speechCount)
+        assertEquals("Hello there", output.lastText)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+
+        controller.pauseSpeech()
+        assertEquals(VoiceState.PAUSED, controller.state)
+        controller.playResponse()
+        assertEquals(3, output.speechCount)
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        // Restarting must not rely on the paused-output resume path.
+        assertEquals(0, output.resumeCount)
+    }
+
     @Test fun hostPauseCancelsCaptureAndReleaseDestroysBothServices() {
         val speech = FakeSpeech()
         val output = FakeOutput()
-        val controller = VoiceAssistantController(speech, output, {})
+        val controller = VoiceAssistantController(speech, output, { true })
         controller.startListening()
         controller.onHostPaused()
         assertEquals(VoiceState.IDLE, controller.state)
@@ -100,13 +125,365 @@ class VoiceAssistantControllerTest {
 
     @Test fun recognitionSessionsCannotStartTwiceAndCanBeCancelled() {
         val speech = FakeSpeech()
-        val controller = VoiceAssistantController(speech, FakeOutput(), {})
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true })
         controller.startListening()
         controller.startListening()
         assertEquals(1, speech.startCount)
         controller.cancelListening()
         assertEquals(VoiceState.IDLE, controller.state)
         assertEquals(1, speech.cancelCount)
+    }
+
+    @Test fun blankCompleteStillReachesTerminalState() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Say something")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        // An empty gateway reply must not leave PROCESSING stuck forever.
+        controller.onAssistantUpdate(Status.COMPLETE, "")
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals(0, output.speechCount)
+        // And no later stale update may speak on behalf of the dead session.
+        controller.onAssistantUpdate(Status.COMPLETE, "Late reply")
+        assertEquals(0, output.speechCount)
+    }
+
+    @Test fun refusedRequestFailsInsteadOfWaitingForever() {
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(speech, FakeOutput(), { false })
+        controller.startListening()
+        speech.listener!!.onFinal("Second question")
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertTrue(controller.errorMessage.contains("previous question"))
+    }
+
+    @Test fun unansweredRequestTimesOut() {
+        val now = 10_000L
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(
+            speech, FakeOutput(), { true },
+            responseTimeoutMs = 1_000L,
+            clockMs = { now },
+        )
+        controller.startListening()
+        speech.listener!!.onFinal("Anyone there?")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        val deadline = now + 1_000L
+        controller.checkResponseTimeout(nowMs = deadline - 1)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.checkResponseTimeout(nowMs = deadline)
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertTrue(controller.errorMessage.contains("too long"))
+    }
+
+    @Test fun streamingChunksKeepRequestAlivePastInitialDeadline() {
+        val start = 10_000L
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(
+            speech, output, { true },
+            responseTimeoutMs = 1_000L,
+            clockMs = { start },
+        )
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Long answer please")
+        controller.onAssistantUpdate(Status.STREAMING, "part")
+        controller.checkResponseTimeout(nowMs = start + 999L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.onAssistantUpdate(Status.COMPLETE, "Full answer")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        assertEquals("Full answer", output.lastText)
+    }
+
+    @Test fun stopAllAndHostPauseResolvePendingRequest() {
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true })
+        controller.startListening()
+        speech.listener!!.onFinal("Question")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.stopAll()
+        assertEquals(VoiceState.IDLE, controller.state)
+        controller.checkResponseTimeout(nowMs = System.currentTimeMillis() + 10_000_000L)
+        assertEquals(VoiceState.IDLE, controller.state)
+    }
+
+    @Test fun stopAllOnSignOutStopsListeningAndPlayback() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true })
+        controller.initialize()
+
+        controller.startListening("en-US")
+        assertEquals(VoiceState.LISTENING, controller.state)
+        controller.stopAll()
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals(1, speech.cancelCount)
+
+        controller.startListening("en-US")
+        speech.listener!!.onFinal("Say hello")
+        controller.onAssistantUpdate(Status.COMPLETE, "Hello")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        assertEquals(1, output.speechCount)
+
+        controller.stopAll()
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals(1, output.stopCount)
+        assertEquals("", controller.partialTranscript)
+        // A late update from the signed-out session must not speak or change state.
+        controller.onAssistantUpdate(Status.COMPLETE, "Late reply")
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals(1, output.speechCount)
+    }
+
+    @Test fun genuineToolActivityRefreshesTheVoiceDeadline() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true }, responseTimeoutMs = 1_000L)
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Open the camera")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        val now = System.currentTimeMillis()
+        controller.onTurnActivity(nowMs = now)
+        controller.checkResponseTimeout(nowMs = now + 999L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.onAssistantUpdate(Status.COMPLETE, "Camera is open.")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+    }
+
+    @Test fun staleVoiceSessionsCannotRefreshTheDeadline() {
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true }, responseTimeoutMs = 1_000L)
+        controller.startListening()
+        speech.listener!!.onFinal("First")
+        controller.stopAll()
+        val now = System.currentTimeMillis()
+        controller.onTurnActivity(nowMs = now)
+        controller.checkResponseTimeout(nowMs = now + 1_001L)
+        assertEquals(VoiceState.IDLE, controller.state)
+    }
+
+
+    @Test fun confirmationWaitSuspendsVoiceDeadlineWhileUserDecides() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(
+            speech, output, { true },
+            responseTimeoutMs = 1_000L,
+            confirmationWaitTimeoutMs = 60_000L,
+            confirmationHardCapMs = 120_000L,
+        )
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Dial mum")
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        val now = System.currentTimeMillis()
+        controller.beginConfirmationWait(nowMs = now)
+        assertTrue(controller.isAwaitingConfirmation(nowMs = now + 30_000L))
+        // Far past the normal 1s deadline: still alive while deciding.
+        controller.checkResponseTimeout(nowMs = now + 30_000L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.endConfirmationWait(nowMs = now + 30_000L)
+        assertFalse(controller.isAwaitingConfirmation(nowMs = now + 30_000L))
+        controller.checkResponseTimeout(nowMs = now + 30_999L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.onAssistantUpdate(Status.COMPLETE, "Calling mum.")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+    }
+
+    @Test fun confirmationWaitHardCapStillEndsForgottenPrompt() {
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(
+            speech, FakeOutput(), { true },
+            responseTimeoutMs = 1_000L,
+            // Deliberately longer than the hard cap so only the hard-cap
+            // branch can end the wait. The previous version of this test
+            // checked at +5s and actually exercised soft expiry.
+            confirmationWaitTimeoutMs = 60_000L,
+            confirmationHardCapMs = 10_000L,
+        )
+        controller.startListening()
+        speech.listener!!.onFinal("Send it?")
+        val now = System.currentTimeMillis()
+        controller.beginConfirmationWait(nowMs = now)
+        controller.checkResponseTimeout(nowMs = now + 9_999L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        assertTrue(controller.isAwaitingConfirmation(nowMs = now + 9_999L))
+        // The hard cap is checked before the soft window, so this must end
+        // the turn even though the configured soft window has not elapsed.
+        controller.checkResponseTimeout(nowMs = now + 10_000L)
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertTrue(controller.errorMessage.contains("too long"))
+    }
+
+    @Test fun confirmationWaitRequiresTheSubmittingSession() {
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(speech, FakeOutput(), { true }, responseTimeoutMs = 1_000L)
+        controller.startListening()
+        speech.listener!!.onFinal("First question")
+        controller.stopAll()
+        val now = System.currentTimeMillis()
+        controller.beginConfirmationWait(nowMs = now)
+        assertFalse(controller.isAwaitingConfirmation(nowMs = now))
+        controller.checkResponseTimeout(nowMs = now + 999_999L)
+        assertEquals(VoiceState.IDLE, controller.state)
+    }
+
+    @Test fun confirmationWaitRequiresAwaitingResponse() {
+        val controller = VoiceAssistantController(
+            FakeSpeech(),
+            FakeOutput(),
+            { true },
+            clockMs = { 10_000L },
+        )
+        controller.startListening()
+        controller.beginConfirmationWait(nowMs = 10_000L)
+
+        assertFalse(controller.hasPendingResponseDeadline)
+        assertFalse(controller.isConfirmingWaitActive())
+        assertFalse(controller.isAwaitingConfirmation(nowMs = 10_000L))
+    }
+
+    @Test fun confirmationWaitClearsOnTerminalUpdate() {
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(speech, output, { true }, responseTimeoutMs = 1_000L)
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Open the door")
+        val now = System.currentTimeMillis()
+        controller.beginConfirmationWait(nowMs = now)
+        controller.onAssistantUpdate(Status.COMPLETE, "Door is open.")
+        assertEquals(VoiceState.SPEAKING, controller.state)
+        assertFalse(controller.isAwaitingConfirmation(nowMs = now))
+    }
+
+    @Test fun repeatedConfirmationWaitCallsDoNotExtendSoftWindowOrHardCap() {
+        var now = 10_000L
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(
+            speech, FakeOutput(), { true },
+            responseTimeoutMs = 1_000L,
+            confirmationWaitTimeoutMs = 5_000L,
+            confirmationHardCapMs = 10_000L,
+            clockMs = { now },
+        )
+        controller.startListening()
+        speech.listener!!.onFinal("Send message")
+        controller.beginConfirmationWait(nowMs = now)
+        // Recomposition/state updates re-invoking beginConfirmationWait later
+        // must not push out the original soft window (10_000 + 5_000 = 15_000).
+        now = 14_000L
+        controller.beginConfirmationWait(nowMs = now)
+        controller.checkResponseTimeout(nowMs = 14_999L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.checkResponseTimeout(nowMs = 15_000L)
+        assertEquals(VoiceState.ERROR, controller.state)
+    }
+
+    @Test fun endConfirmationWaitWhenIdleIsNoOpAndDoesNotExtendResponseDeadline() {
+        var now = 10_000L
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(
+            speech, FakeOutput(), { true },
+            responseTimeoutMs = 1_000L,
+            clockMs = { now },
+        )
+        controller.startListening()
+        speech.listener!!.onFinal("Hello")
+        now = 10_900L
+        // Not awaiting confirmation: calling endConfirmationWait must not push
+        // the deadline from 11_000 to 11_900.
+        controller.endConfirmationWait(nowMs = now)
+        controller.checkResponseTimeout(nowMs = 11_000L)
+        assertEquals(VoiceState.ERROR, controller.state)
+    }
+
+    @Test fun monotonicElapsedTimeHandlesNegativeAndZeroCrossingTimestamps() {
+        var now = -500L
+        val speech = FakeSpeech()
+        val controller = VoiceAssistantController(
+            speech, FakeOutput(), { true },
+            responseTimeoutMs = 1_000L,
+            confirmationWaitTimeoutMs = 2_000L,
+            confirmationHardCapMs = 4_000L,
+            clockMs = { now },
+        )
+        controller.startListening()
+        speech.listener!!.onFinal("Crossing zero")
+        controller.beginConfirmationWait(nowMs = now)
+        assertTrue(controller.isAwaitingConfirmation(nowMs = 0L))
+        controller.checkResponseTimeout(nowMs = 1_499L)
+        assertEquals(VoiceState.PROCESSING, controller.state)
+        controller.checkResponseTimeout(nowMs = 1_500L)
+        assertEquals(VoiceState.ERROR, controller.state)
+    }
+
+    @Test fun timeoutAndConfirmationCompletionRaceDoesNotCauseDuplicateTransitions() {
+        val now = 10_000L
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        val controller = VoiceAssistantController(
+            speech, output, { true },
+            responseTimeoutMs = 1_000L,
+            confirmationWaitTimeoutMs = 5_000L,
+            confirmationHardCapMs = 10_000L,
+            clockMs = { now },
+        )
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Run action")
+        controller.beginConfirmationWait(nowMs = now)
+
+        // Timeout wins first at +5_000ms.
+        controller.checkResponseTimeout(nowMs = now + 5_000L)
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertFalse(controller.hasPendingResponseDeadline)
+
+        // Late confirmation resolution or assistant completion must not
+        // override ERROR or speak/execute anything after timeout.
+        controller.endConfirmationWait(nowMs = now + 5_001L)
+        controller.onAssistantUpdate(Status.COMPLETE, "Action executed")
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertEquals(0, output.speechCount)
+    }
+
+    @Test fun timeoutAndCancellationDoNotApproveOrTriggerPlayback() {
+        val now = 10_000L
+        val speech = FakeSpeech()
+        val output = FakeOutput()
+        var sendCalls = 0
+        val controller = VoiceAssistantController(
+            speech, output, { sendCalls++; true },
+            responseTimeoutMs = 1_000L,
+            confirmationWaitTimeoutMs = 5_000L,
+            confirmationHardCapMs = 10_000L,
+            clockMs = { now },
+        )
+        controller.initialize()
+        controller.startListening()
+        speech.listener!!.onFinal("Sensitive action")
+        assertEquals(1, sendCalls)
+        controller.beginConfirmationWait(nowMs = now)
+        controller.checkResponseTimeout(nowMs = now + 5_000L)
+
+        assertEquals(VoiceState.ERROR, controller.state)
+        assertFalse(controller.hasPendingResponseDeadline)
+        assertFalse(controller.isAwaitingConfirmation(nowMs = now + 5_000L))
+        assertEquals(1, sendCalls)
+        assertEquals(0, output.speechCount)
+
+        // Cancellation and subsequent timeout checks after the timeout remain inert.
+        controller.stopAll()
+        assertEquals(VoiceState.IDLE, controller.state)
+        controller.checkResponseTimeout(nowMs = now + 100_000L)
+        assertEquals(VoiceState.IDLE, controller.state)
+        assertEquals(1, sendCalls)
+        assertEquals(0, output.speechCount)
     }
 
     private class FakeSpeech : SpeechRecognitionPort {

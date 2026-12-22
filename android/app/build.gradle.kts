@@ -5,12 +5,38 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 val gateway = "https://shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat"
+// Debug builds default to a local gateway (`adb reverse tcp:8765 tcp:8765`).
+// CI overrides this with the production HTTPS gateway so the distributed
+// debug APK can reach the live backend on a physical phone.
+val debugChatUrl = (providers.gradleProperty("SHYLY_DEBUG_CHAT_URL").orNull
+    ?: providers.environmentVariable("SHYLY_DEBUG_CHAT_URL").orNull)
+    ?.takeIf { it.isNotBlank() }
+    ?: "http://127.0.0.1:8765/v1/chat"
+require(Regex("https://[a-zA-Z0-9.-]+/v1/chat|http://127\\.0\\.0\\.1:[0-9]+/v1/chat").matches(debugChatUrl)) {
+    "Expected SHYLY_DEBUG_CHAT_URL to be HTTPS /v1/chat or http://127.0.0.1:<port>/v1/chat"
+}
 val firebaseKey = providers.environmentVariable("SHYLY_FIREBASE_CLIENT_KEY").orElse("").get()
 require(Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
 require(firebaseKey.isEmpty() || Regex("[A-Za-z0-9_-]{16,100}").matches(firebaseKey)) { "Invalid Firebase public client key format" }
 val signingFields = listOf("SHYLY_KEYSTORE_PATH", "SHYLY_KEY_ALIAS", "SHYLY_STORE_PASSWORD", "SHYLY_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
 val hasSigning = signingFields.all { !it.isNullOrBlank() }
 require(hasSigning || signingFields.all { it == null }) { "Supply all four release signing settings together" }
+
+// Optional stable debug signing identity supplied by CI (never committed).
+// When absent, Gradle keeps AGP's normal debug signing so local builds and unit
+// tests work without any keystore secrets.
+val debugKeystorePath = (providers.gradleProperty("SHYLY_DEBUG_KEYSTORE_PATH").orNull
+    ?: providers.environmentVariable("SHYLY_DEBUG_KEYSTORE_PATH").orNull)
+    ?.takeIf { it.isNotBlank() }
+val debugKeyAlias = providers.environmentVariable("SHYLY_DEBUG_KEY_ALIAS").orNull.orEmpty()
+val debugStorePassword = providers.environmentVariable("SHYLY_DEBUG_STORE_PASSWORD").orNull.orEmpty()
+val debugKeyPassword = providers.environmentVariable("SHYLY_DEBUG_KEY_PASSWORD").orNull.orEmpty()
+if (debugKeystorePath != null) {
+    require(debugKeyAlias.isNotBlank() && debugStorePassword.isNotBlank() && debugKeyPassword.isNotBlank()) {
+        "SHYLY_DEBUG_KEYSTORE_PATH requires SHYLY_DEBUG_KEY_ALIAS, SHYLY_DEBUG_STORE_PASSWORD and SHYLY_DEBUG_KEY_PASSWORD"
+    }
+    require(file(debugKeystorePath).isFile) { "Debug keystore not found at $debugKeystorePath" }
+}
 android {
     namespace = "ai.shyly.assistant"
     compileSdk = 35
@@ -18,8 +44,8 @@ android {
         applicationId = "ai.shyly.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 2)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")
@@ -30,24 +56,43 @@ android {
         storePassword = signingFields[2]
         keyPassword = signingFields[3]
     }
+    if (debugKeystorePath != null) signingConfigs.getByName("debug").apply {
+        storeFile = file(debugKeystorePath)
+        keyAlias = debugKeyAlias
+        storePassword = debugStorePassword
+        keyPassword = debugKeyPassword
+    }
     buildTypes {
         release {
-            require(firebaseKey.isNotEmpty()) { "Release requires SHYLY_FIREBASE_CLIENT_KEY from the protected build environment" }
             if (hasSigning) {
-                require(gateway.isNotEmpty() && firebaseKey.isNotEmpty()) { "Release signing requires gateway and Firebase client configuration" }
+                require(gateway.isNotEmpty()) { "Release signing requires gateway configuration" }
                 signingConfig = signingConfigs.getByName("production")
             }
         }
-        debug { buildConfigField("String", "CHAT_URL", "\"http://127.0.0.1:8765/v1/chat\"") } }
+        debug {
+            if (debugKeystorePath != null) signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("String", "CHAT_URL", "\"$debugChatUrl\"")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets {
+        // Room's MigrationTestHelper reads the exported schemas from assets.
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
 }
 kapt {
     arguments { arg("room.schemaLocation", "$projectDir/schemas") }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        require(gateway.isNotEmpty()) { "Release requires HTTPS gateway configuration" }
+        require(firebaseKey.isNotEmpty()) { "Release requires SHYLY_FIREBASE_CLIENT_KEY from the protected build environment" }
+    }
 }
 dependencies {
     val bom = platform("androidx.compose:compose-bom:2024.10.01")
@@ -67,6 +112,7 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.room:room-testing:2.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

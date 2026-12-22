@@ -1,31 +1,36 @@
 package ai.shyly.assistant
 
+import ai.shyly.assistant.assistant.OrbEmotion
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AssistantNavigationTest {
     @Test
-    fun authenticationAndConfigurationGateAssistantDestinations() {
+    fun configurationAndAuthenticationGateTheAssistant() {
         assertEquals(
             AssistantDestination.CONFIGURATION,
-            destinationFor(configured = false, signedIn = true, selected = AssistantDestination.PROFILE),
+            destinationFor(configured = false, signedIn = true),
+        )
+        assertEquals(
+            AssistantDestination.CONFIGURATION,
+            destinationFor(configured = false, signedIn = false),
         )
         assertEquals(
             AssistantDestination.AUTHENTICATION,
-            destinationFor(configured = true, signedIn = false, selected = AssistantDestination.EXPLORE),
+            destinationFor(configured = true, signedIn = false),
         )
-        listOf(AssistantDestination.HOME, AssistantDestination.CHATS, AssistantDestination.EXPLORE, AssistantDestination.PROFILE)
-            .forEach { destination ->
-                assertEquals(destination, destinationFor(configured = true, signedIn = true, selected = destination))
-            }
+        assertEquals(
+            AssistantDestination.ASSISTANT,
+            destinationFor(configured = true, signedIn = true),
+        )
     }
 
     @Test
     fun orbReflectsStreamingFailureAndStoppedStates() {
-        assertEquals(AssistantOrbState.IDLE, orbStateFor(null))
-        assertEquals(AssistantOrbState.THINKING, orbStateFor(Status.STREAMING))
-        assertEquals(AssistantOrbState.ERROR, orbStateFor(Status.INTERRUPTED, "Gateway unavailable"))
-        assertEquals(AssistantOrbState.IDLE, orbStateFor(Status.INTERRUPTED))
-        assertEquals(AssistantOrbState.IDLE, orbStateFor(Status.COMPLETE))
+        assertEquals(OrbEmotion.IDLE, orbStateFor(null))
+        assertEquals(OrbEmotion.THINKING, orbStateFor(Status.STREAMING))
+        assertEquals(OrbEmotion.ERROR, orbStateFor(Status.INTERRUPTED, "Gateway unavailable"))
+        assertEquals(OrbEmotion.IDLE, orbStateFor(Status.INTERRUPTED))
+        assertEquals(OrbEmotion.IDLE, orbStateFor(Status.COMPLETE))
     }
 }

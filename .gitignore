@@ -21,6 +21,8 @@ service-account*.json
 # Android and Gradle generated files
 .gradle/
 **/.gradle/
+.kotlin/
+**/.kotlin/
 **/build/
 local.properties
 
