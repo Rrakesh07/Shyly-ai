@@ -1,34 +1,38 @@
 package ai.shyly.assistant
 
+import ai.shyly.assistant.assistant.OrbEmotion
+import ai.shyly.assistant.assistant.OrbStateResolver
+import ai.shyly.assistant.voice.VoiceState
+
+/**
+ * Top-level gate only. After sign-in there is exactly one destination:
+ * the assistant. History and settings are sheets inside that screen,
+ * not navigation destinations.
+ */
 internal enum class AssistantDestination {
     CONFIGURATION,
     AUTHENTICATION,
-    HOME,
-    CHATS,
-    EXPLORE,
-    PROFILE,
+    ASSISTANT,
 }
-
-internal enum class AssistantOrbState { IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
 internal fun destinationFor(
     configured: Boolean,
     signedIn: Boolean,
-    selected: AssistantDestination,
 ): AssistantDestination = when {
     !configured -> AssistantDestination.CONFIGURATION
     !signedIn -> AssistantDestination.AUTHENTICATION
-    else -> when (selected) {
-        AssistantDestination.HOME,
-        AssistantDestination.CHATS,
-        AssistantDestination.EXPLORE,
-        AssistantDestination.PROFILE -> selected
-        else -> AssistantDestination.HOME
-    }
+    else -> AssistantDestination.ASSISTANT
 }
 
-internal fun orbStateFor(status: Status?, error: String = ""): AssistantOrbState = when {
-    status == Status.STREAMING -> AssistantOrbState.THINKING
-    status == Status.INTERRUPTED && error.isNotBlank() -> AssistantOrbState.ERROR
-    else -> AssistantOrbState.IDLE
-}
+/**
+ * Message-status convenience wrapper. The single authoritative mapping is
+ * [OrbStateResolver.resolve]; this only adapts a lone message status to it
+ * (no voice state, never "recently completed"), so the two can never drift.
+ */
+internal fun orbStateFor(status: Status?, error: String = ""): OrbEmotion = OrbStateResolver.resolve(
+    voiceState = VoiceState.IDLE,
+    isStreaming = status == Status.STREAMING,
+    lastMessageNote = error,
+    lastAssistantText = "",
+    recentlyCompleted = false,
+)

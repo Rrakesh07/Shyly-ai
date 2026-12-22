@@ -119,3 +119,275 @@ test('verifies signed Firebase claims with an offline RSA key', async () => {
     await assert.rejects(verifyFirebaseToken(await sign(overrides), project, publicKey));
   }
 });
+
+// ---- Stage 5 Step 0: additive structured tool protocol ----
+
+const sse = (res, payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+const textDelta = text => ({ choices: [{ delta: { content: text } }] });
+const toolDelta = toolCalls => ({ choices: [{ delta: { tool_calls: toolCalls } }] });
+const weatherTool = (name = 'get_weather') => ({
+  type: 'function',
+  function: {
+    name,
+    description: 'Look up current weather for a city.',
+    parameters: { type: 'object', properties: { city: { type: 'string', description: 'City name' } }, required: ['city'], additionalProperties: false },
+  },
+});
+const emptyArgsTool = (name = 'list_notes') => ({
+  type: 'function',
+  function: { name, description: 'List saved notes.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
+});
+const startUpstream = async (t, respond, capture = {}) => {
+  const server = http.createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    capture.body = JSON.parse(text);
+    respond(res);
+  });
+  const port = await listen(server);
+  t.after(async () => close(server));
+  return `http://127.0.0.1:${port}/v1/chat/completions`;
+};
+const startGateway = async (t, url, logs = []) => {
+  const gateway = createGateway(testConfig({ url }), authenticateTestUser, entry => logs.push(entry));
+  const port = await listen(gateway);
+  t.after(async () => close(gateway));
+  return port;
+};
+const runToolStream = async (t, tools, chunks, body = { messages: [{ role: 'user', content: 'Act.' }] }) => {
+  const capture = {};
+  const url = await startUpstream(t, res => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const chunk of chunks) sse(res, chunk);
+    res.end('data: [DONE]\n\n');
+  }, capture);
+  const port = await startGateway(t, url);
+  return { result: await request(port, tools ? { ...body, tools } : body), capture };
+};
+
+test('ordinary chat stays backward compatible and forwards a plain message array', async t => {
+  const capture = {};
+  const url = await startUpstream(t, res => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    sse(res, textDelta('hi'));
+    res.end('data: [DONE]\n\n');
+  }, capture);
+  const port = await startGateway(t, url);
+  const result = await request(port, { messages: [{ role: 'user', content: 'hello' }] });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [{ type: 'delta', text: 'hi' }, { type: 'done' }]);
+  assert.deepEqual(Object.keys(capture.body).sort(), ['max_tokens', 'messages', 'model', 'stream']);
+  assert.equal(capture.body.messages[0].role, 'system');
+  assert.match(capture.body.messages[0].content, /no tools or access to the device/);
+  assert.deepEqual(capture.body.messages.slice(1), [{ role: 'user', content: 'hello' }]);
+});
+
+test('rejects invalid or unbounded tool definitions before contacting the provider', async t => {
+  let hits = 0;
+  const url = await startUpstream(t, res => {
+    hits++;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: [DONE]\n\n');
+  });
+  const port = await startGateway(t, url);
+  const messages = [{ role: 'user', content: 'check' }];
+  const badTools = [
+    [],
+    [weatherTool(), weatherTool()],
+    Array.from({ length: 17 }, (_, i) => weatherTool(`tool_${i}`)),
+    [{ type: 'function', function: { name: 'Bad Name', parameters: { type: 'object', properties: {} } } }],
+    [{ ...weatherTool(), extra: true }],
+    [{ type: 'function', function: { ...weatherTool().function, extra: 1 } }],
+    [{ type: 'function', function: { name: 'get_weather', parameters: [] } }],
+    [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: { city: { type: 'array' } } } } }],
+    [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['town'] } } }],
+    [{ type: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: {}, extra: true } } }],
+    [{ type: 'function', function: { name: 'get_weather', description: '', parameters: { type: 'object', properties: {} } } }],
+  ];
+  for (const tools of badTools) {
+    assert.equal((await request(port, { messages, tools })).status, 400, JSON.stringify(tools));
+  }
+  assert.equal((await request(port, { messages, tools: [weatherTool()], max_tokens: 10 })).status, 400);
+  assert.equal(hits, 0);
+});
+
+test('emits validated structured tool calls without logging private values', async t => {
+  const capture = {}, logs = [];
+  const url = await startUpstream(t, res => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    sse(res, textDelta('Checking the forecast. '));
+    sse(res, toolDelta([{ index: 0, id: 'call_abc123', type: 'function', function: { name: 'get_weather', arguments: '{"city":' } }]));
+    sse(res, toolDelta([{ index: 0, function: { arguments: '"Paris"}' } }]));
+    res.end('data: [DONE]\n\n');
+  }, capture);
+  const port = await startGateway(t, url, logs);
+  const tools = [weatherTool()];
+  const result = await request(port, { messages: [{ role: 'user', content: 'Weather in Paris?' }], tools });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [
+    { type: 'delta', text: 'Checking the forecast. ' },
+    { type: 'tool_call', id: 'call_abc123', name: 'get_weather', arguments: { city: 'Paris' } },
+    { type: 'done' },
+  ]);
+  assert.deepEqual(capture.body.tools, tools);
+  assert.match(capture.body.messages[0].content, /declared device tools/);
+  const logText = JSON.stringify(logs);
+  assert.equal(logText.includes('get_weather'), false);
+  assert.equal(logText.includes('Paris'), false);
+  assert.deepEqual(logs.filter(entry => entry.event === 'ndjson_stream').map(entry => entry.tool_calls), [1]);
+});
+
+test('emits each parallel tool call once, in index order', async t => {
+  const { result } = await runToolStream(t, [emptyArgsTool()], [toolDelta([
+    { index: 1, id: 'call_second', type: 'function', function: { name: 'list_notes', arguments: '{}' } },
+    { index: 0, id: 'call_first', type: 'function', function: { name: 'list_notes', arguments: '{}' } },
+  ])]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [
+    { type: 'tool_call', id: 'call_first', name: 'list_notes', arguments: {} },
+    { type: 'tool_call', id: 'call_second', name: 'list_notes', arguments: {} },
+    { type: 'done' },
+  ]);
+});
+
+test('round-trips its own structured tool_call event into the next request', async t => {
+  const tools = [weatherTool()];
+  const first = await runToolStream(t, tools, [toolDelta([
+    { index: 0, id: 'call_abc123', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Paris"}' } },
+  ])]);
+  const call = first.result.lines.find(event => event.type === 'tool_call');
+  assert.deepEqual(call, { type: 'tool_call', id: 'call_abc123', name: 'get_weather', arguments: { city: 'Paris' } });
+  const messages = [
+    { role: 'user', content: 'Weather in Paris?' },
+    { role: 'assistant', content: '', tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] },
+    { role: 'tool', tool_call_id: call.id, content: '18 C and clear.' },
+  ];
+  const second = await runToolStream(t, tools, [textDelta('It is 18 C.')], { messages });
+  assert.equal(second.result.status, 200);
+  assert.deepEqual(second.result.lines, [{ type: 'delta', text: 'It is 18 C.' }, { type: 'done' }]);
+  assert.deepEqual(second.capture.body.messages.slice(1), messages);
+
+  // Parallel calls may be answered in any order, each exactly once.
+  const parallel = [
+    { role: 'assistant', content: '', tool_calls: [
+      { id: 'call_one', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Rome"}' } },
+      { id: 'call_two', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Oslo"}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_two', content: 'Cold.' },
+    { role: 'tool', tool_call_id: 'call_one', content: 'Warm.' },
+  ];
+  const third = await runToolStream(t, tools, [textDelta('Done.')], { messages: [{ role: 'user', content: 'Two cities?' }, ...parallel] });
+  assert.equal(third.result.status, 200);
+  assert.deepEqual(third.capture.body.messages.slice(1), [{ role: 'user', content: 'Two cities?' }, ...parallel]);
+});
+
+test('passes through a provider that ignores tool definitions or emits text only', async t => {
+  const { result } = await runToolStream(t, [weatherTool()], [
+    textDelta('TOOL_CALL {"tool":"get_weather","arguments":{"city":"Paris"}}'),
+    textDelta(' Plain answer.'),
+  ]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [
+    { type: 'delta', text: 'TOOL_CALL {"tool":"get_weather","arguments":{"city":"Paris"}}' },
+    { type: 'delta', text: ' Plain answer.' },
+    { type: 'done' },
+  ]);
+});
+
+test('fails closed on malformed or unrequested provider tool calls', async t => {
+  const cases = [
+    [toolDelta([{ index: 0, id: 'call_x', type: 'function', function: { name: 'delete_everything', arguments: '{}' } }])],
+    [toolDelta([{ index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: 'not json' } }])],
+    [toolDelta([{ index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: '[]' } }])],
+    [toolDelta([{ index: 0, type: 'function', function: { name: 'get_weather', arguments: '{}' } }])],
+    [toolDelta([{ index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: 'x'.repeat(9000) } }])],
+    [toolDelta(Array.from({ length: 9 }, (_, i) => ({ index: i, id: `call_${i}`, type: 'function', function: { name: 'get_weather', arguments: '{}' } })))],
+    [toolDelta([
+      { index: 0, id: 'call_one', type: 'function', function: { name: 'get_weather', arguments: '{}' } },
+      { index: 0, id: 'call_two', type: 'function', function: { name: 'get_weather', arguments: '{}' } },
+    ])],
+  ];
+  for (const chunks of cases) {
+    const { result } = await runToolStream(t, [weatherTool()], chunks);
+    assert.equal(result.status, 502);
+    assert.deepEqual(result.lines, [{ type: 'error', message: 'The model returned an invalid tool call.' }]);
+  }
+  const unrequested = await runToolStream(t, undefined, [toolDelta([
+    { index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: '{}' } },
+  ])]);
+  assert.equal(unrequested.result.status, 502);
+  assert.deepEqual(unrequested.result.lines, [{ type: 'error', message: 'The model returned an invalid tool call.' }]);
+
+  // Once headers and text are on the wire the status cannot change, but the
+  // stream still ends with an explicit error event and never a done event.
+  const partial = await runToolStream(t, [weatherTool()], [
+    textDelta('Partial answer. '),
+    toolDelta([{ index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: 'not json' } }]),
+  ]);
+  assert.equal(partial.result.status, 200);
+  assert.deepEqual(partial.result.lines, [
+    { type: 'delta', text: 'Partial answer. ' },
+    { type: 'error', message: 'The model returned an invalid tool call.' },
+  ]);
+
+  const legacy = await runToolStream(t, [weatherTool()], [{ choices: [{ delta: { function_call: { name: 'get_weather', arguments: '{}' } } }] }]);
+  assert.equal(legacy.result.status, 502);
+  assert.deepEqual(legacy.result.lines, [{ type: 'error', message: 'Upstream request failed.' }]);
+});
+
+test('accepts validated tool results for a subsequent model round', async t => {
+  const assistant = {
+    role: 'assistant', content: '',
+    tool_calls: [{ id: 'call_abc123', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Paris"}' } }],
+  };
+  const tool = { role: 'tool', tool_call_id: 'call_abc123', content: '18 C and clear.' };
+  const messages = [{ role: 'user', content: 'Weather in Paris?' }, assistant, tool];
+  const { result, capture } = await runToolStream(t, [weatherTool()], [textDelta('It is 18 C in Paris.')], { messages });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [{ type: 'delta', text: 'It is 18 C in Paris.' }, { type: 'done' }]);
+  assert.deepEqual(capture.body.messages.slice(1), messages);
+  assert.deepEqual(capture.body.tools, [weatherTool()]);
+
+  const followUp = [...messages, { role: 'user', content: 'Thanks' }];
+  const next = await runToolStream(t, [weatherTool()], [textDelta('Welcome.')], { messages: followUp });
+  assert.equal(next.result.status, 200);
+  assert.deepEqual(next.capture.body.messages.slice(1), followUp);
+});
+
+test('rejects forged, orphaned or incomplete tool rounds', async t => {
+  let hits = 0;
+  const url = await startUpstream(t, res => {
+    hits++;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: [DONE]\n\n');
+  });
+  const port = await startGateway(t, url);
+  const assistant = {
+    role: 'assistant', content: 'Checking.',
+    tool_calls: [{ id: 'call_abc123', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Paris"}' } }],
+  };
+  const tool = { role: 'tool', tool_call_id: 'call_abc123', content: '18 C and clear.' };
+  const user = { role: 'user', content: 'Weather in Paris?' };
+  const cases = [
+    [{ messages: [user, assistant, tool] }],
+    [{ messages: [user, assistant] }],
+    [{ messages: [user, tool], tools: [weatherTool()] }],
+    [{ messages: [user, assistant, { ...tool, tool_call_id: 'call_other' }], tools: [weatherTool()] }],
+    [{ messages: [user, assistant, { role: 'user', content: 'next' }], tools: [weatherTool()] }],
+    [{ messages: [user, assistant, tool, tool], tools: [weatherTool()] }],
+    [{ messages: [user, assistant, { ...tool, extra: true }], tools: [weatherTool()] }],
+    [{ messages: [user, assistant, { ...tool, content: 'x'.repeat(16385) }], tools: [weatherTool()] }],
+    [{ messages: [user, { ...assistant, tool_calls: [{ ...assistant.tool_calls[0], id: 'bad id' }] }, tool], tools: [weatherTool()] }],
+    [{ messages: [user, { ...assistant, tool_calls: [{ ...assistant.tool_calls[0], function: { name: 'get_weather', arguments: 'x'.repeat(8193) } }] }, tool], tools: [weatherTool()] }],
+    [{ messages: [user, { ...assistant, tool_calls: [{ ...assistant.tool_calls[0], function: { name: 'other_tool', arguments: '{}' } }] }, tool], tools: [weatherTool()] }],
+    [{ messages: [user, { ...assistant, tool_calls: [{ ...assistant.tool_calls[0], function: { name: 'get_weather', arguments: 'not json' } }] }, tool], tools: [weatherTool()] }],
+    [{ messages: [user, { ...assistant, tool_calls: [{ ...assistant.tool_calls[0], id: 'call_dup' }, { ...assistant.tool_calls[0], id: 'call_dup' }] }, tool], tools: [weatherTool()] }],
+  ];
+  for (const body of cases) assert.equal((await request(port, body)).status, 400, JSON.stringify(body));
+  const tooMany = Array.from({ length: 5 }, (_, i) => ({
+    role: 'assistant', content: '',
+    tool_calls: Array.from({ length: 8 }, (_v, j) => ({ id: `call_${i}_${j}`, type: 'function', function: { name: 'get_weather', arguments: '{}' } })),
+  })).flatMap(message => [message, ...message.tool_calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: 'ok' }))]);
+  assert.equal((await request(port, { messages: [user, ...tooMany], tools: [weatherTool()] })).status, 400);
+  assert.equal(hits, 0);
+});

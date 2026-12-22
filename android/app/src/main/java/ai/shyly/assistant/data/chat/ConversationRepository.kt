@@ -8,6 +8,7 @@ import java.util.UUID
 
 class ConversationRepository(private val database: ChatDatabase) {
     private val dao = database.chatDao()
+    private val actionDao = database.actionExecutionDao()
 
     fun observeConversations(accountId: String): Flow<List<ConversationEntity>> = dao.observeConversations(accountId)
     suspend fun conversations(accountId: String): List<ConversationEntity> = dao.conversations(accountId)
@@ -58,13 +59,29 @@ class ConversationRepository(private val database: ChatDatabase) {
         if (touch) dao.touchConversation(conversationId, System.currentTimeMillis())
     }
 
+    /** Journal rows for one turn; empty when no action was ever started for it. */
+    suspend fun actionExecutions(conversationId: String, turnMessageId: String): List<ActionExecutionRecord> =
+        actionDao.forTurn(conversationId, turnMessageId)
+
+    /** Turn message ids in this conversation that may have run an action. */
+    suspend fun actionTurnMessageIds(conversationId: String): Set<String> =
+        actionDao.turnMessageIdsWithActions(conversationId).toSet()
+
+    /** True when this turn may have run an action and must never auto-retry after restoration. */
+    suspend fun turnMayHaveRunAction(conversationId: String, turnMessageId: String): Boolean =
+        actionDao.forTurn(conversationId, turnMessageId).any { ActionExecutionStatus.mayHaveRun(it.status) }
+
     suspend fun rename(accountId: String, id: String, title: String): Boolean {
         val existing = dao.conversation(accountId, id) ?: return false
         dao.saveConversation(existing.copy(title = title.trim().take(80), titleIsCustom = true))
         return true
     }
 
-    suspend fun delete(accountId: String, id: String): Boolean = dao.deleteConversation(accountId, id) > 0
+    suspend fun delete(accountId: String, id: String): Boolean {
+        val deleted = dao.deleteConversation(accountId, id) > 0
+        if (deleted) actionDao.clearForConversation(id)
+        return deleted
+    }
 
     suspend fun load(accountId: String, id: String): List<Message>? {
         if (dao.conversation(accountId, id) == null) return null

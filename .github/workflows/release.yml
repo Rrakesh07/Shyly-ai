@@ -54,7 +54,6 @@ jobs:
       - name: Build signed release APK
         working-directory: android
         env:
-          SHYLY_CHAT_URL: ${{ secrets.SHYLY_CHAT_URL }}
           SHYLY_FIREBASE_CLIENT_KEY: ${{ secrets.SHYLY_FIREBASE_CLIENT_KEY }}
           SHYLY_KEYSTORE_PATH: ${{ runner.temp }}/shyly-release.jks
           SHYLY_KEY_ALIAS: ${{ secrets.SHYLY_KEY_ALIAS }}
@@ -124,7 +123,7 @@ jobs:
           test -n "$DEX_FILES" || { echo "FAIL: no dex files extracted from APK"; exit 1; }
           echo "Scanned dex files: $(echo "$DEX_FILES" | wc -l)"
 
-          grep -aq 'shyly-ai-1.onrender.com/v1/chat' $DEX_FILES \
+          grep -aq 'shyly-ai-gateway-rakesh-2027.onrender.com/v1/chat' $DEX_FILES \
             || { echo "FAIL: live gateway URL not embedded"; exit 1; }
           if grep -aq '127.0.0.1:8765' $DEX_FILES; then
             echo "FAIL: debug gateway URL embedded in release build"; exit 1
@@ -188,12 +187,15 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "Expected a version tag such as v1.0.0"; exit 1; }
           test -f dist/shyly-release.apk
+          SHA256=$(sha256sum dist/shyly-release.apk | awk '{print $1}')
+          echo "Release APK SHA-256: $SHA256"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           SHYLY AI Android release ${GITHUB_REF_NAME}.
 
-          This release includes the signed SHYLY AI Android application with Firebase authentication, streaming AI conversations, voice interaction, and assistant tools for coding, writing, learning, summarizing, and translation.
+          This release transforms SHYLY AI into a voice-first personal AI assistant built around an expressive animated glass orb with light/dark themes, English/Hindi/Nepali voice interaction (start, stop, pause, resume, repeat), Room-backed persistent conversation history (v1→v2 migration), Firebase authentication, Render streaming integration, and a safe confirmation-gated Android action architecture.
 
           Package: ai.shyly.assistant
+          SHA-256: ${SHA256}
           EOF
           gh release create "$GITHUB_REF_NAME" dist/shyly-release.apk \
             --verify-tag \

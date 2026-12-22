@@ -63,13 +63,17 @@ internal class AndroidSpeechRecognitionEngine(context: Context) : SpeechRecognit
     override fun cancel() { recognizer?.cancel(); listener = null }
 
     override fun supportedLanguages(callback: (List<String>) -> Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !available) {
-            val fallback = Locale.getDefault().toLanguageTag()
-            if (!available) { callback(listOf(fallback)); return }
+        // If recognition is unavailable, report no languages. Claiming the
+        // device default is supported would mislead the settings UI.
+        if (!available) {
+            callback(emptyList())
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     val tags = intent?.getStringArrayListExtra(RecognizerIntent.EXTRA_SUPPORTED_LANGUAGES).orEmpty()
-                    callback(tags.ifEmpty { listOf(fallback) })
+                    callback(tags.filter { it.isNotBlank() }.distinct())
                 }
             }
             runCatching {
@@ -77,7 +81,7 @@ internal class AndroidSpeechRecognitionEngine(context: Context) : SpeechRecognit
                     Intent(RecognizerIntent.ACTION_GET_LANGUAGE_DETAILS), null, receiver, null,
                     Activity.RESULT_OK, null, null,
                 )
-            }.onFailure { callback(listOf(fallback)) }
+            }.onFailure { callback(emptyList()) }
             return
         }
         val service = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also { recognizer = it }
@@ -86,10 +90,11 @@ internal class AndroidSpeechRecognitionEngine(context: Context) : SpeechRecognit
         }
         service.checkRecognitionSupport(request, appContext.mainExecutor, object : RecognitionSupportCallback {
             override fun onSupportResult(support: android.speech.RecognitionSupport) {
-                val tags = (support.installedOnDeviceLanguages + support.onlineLanguages).distinct()
-                callback(tags.ifEmpty { listOf(Locale.getDefault().toLanguageTag()) })
+                val tags = (support.installedOnDeviceLanguages + support.onlineLanguages)
+                    .filter { it.isNotBlank() }.distinct()
+                callback(tags)
             }
-            override fun onError(error: Int) { callback(listOf(Locale.getDefault().toLanguageTag())) }
+            override fun onError(error: Int) { callback(emptyList()) }
         })
     }
 
