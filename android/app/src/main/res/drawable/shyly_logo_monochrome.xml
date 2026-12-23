@@ -1,22 +1,30 @@
-<!-- Shyly AI monochrome (themed icon) v2: orb silhouette with eye/smile cut-outs. -->
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shyly AI 2.0.0 monochrome (themed icon): liquid-glass ring silhouette
+     with the three soundwave bars, matching shyly_icon_foreground. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#000000"
-        android:fillType="evenOdd"
-        android:pathData="M54,27 A27,27 0,1 0,54 81 A27,27 0,1 0,54 27 Z
-                          M43,50 A4.6,6.2 0,1 0,43 62.4 A4.6,6.2 0,1 0,43 50 Z
-                          M65,50 A4.6,6.2 0,1 0,65 62.4 A4.6,6.2 0,1 0,65 50 Z" />
-    <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M17,58 C18,68 34,76 54,75 C72,74 87,66 91,56"
+        android:pathData="M54,27 A27,27 0,1 0,54 81 A27,27 0,1 0,54 27 Z"
         android:strokeColor="#000000"
         android:strokeLineCap="round"
-        android:strokeWidth="3.5" />
+        android:strokeWidth="6" />
     <path
-        android:fillColor="#000000"
-        android:pathData="M91,45 A4,4 0,1 0,91 53 A4,4 0,1 0,91 45 Z" />
+        android:pathData="M41,46 L41,62"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <path
+        android:pathData="M54,39 L54,69"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <path
+        android:pathData="M67,46 L67,62"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
 </vector>

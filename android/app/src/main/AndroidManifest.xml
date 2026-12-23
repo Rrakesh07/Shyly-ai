@@ -3,13 +3,33 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Normal permission required by AlarmClock.ACTION_SET_ALARM; auto-granted at install. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Runtime permissions, requested only when the user uses the feature. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Do Not Disturb access still needs the user to grant it in Settings. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- No CAMERA: CameraManager torch mode needs no camera permission.
+         No SYSTEM_ALERT_WINDOW: the assistant overlay is MainActivity.
+         No FOREGROUND_SERVICE: there is no wake-word service to declare. -->
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <!-- Package visibility for launching explicitly requested apps (no QUERY_ALL_PACKAGES). -->
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.android.chrome" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
         </intent>
         <!-- Tool intent resolution (targeted, no QUERY_ALL_PACKAGES). -->
         <intent>
@@ -35,5 +55,52 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Default-assistant (VoiceInteraction) services. The user selects
+             SHYLY in Settings > Apps > Default apps > Digital assistant app. -->
+        <service
+            android:name=".service.AssistantVoiceInteractionService"
+            android:exported="true"
+            android:label="SHYLY AI"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+        </service>
+        <service
+            android:name=".service.AssistantSessionService"
+            android:exported="true"
+            android:label="SHYLY AI"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".service.AssistantRecognitionService"
+            android:exported="true"
+            android:label="SHYLY AI">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+        </service>
+
+        <!-- Global actions only; canRetrieveWindowContent=false in the
+             config. The user enables it in Settings > Accessibility. -->
+        <service
+            android:name=".service.ShylyAccessibilityService"
+            android:exported="true"
+            android:label="SHYLY AI"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
     </application>
 </manifest>

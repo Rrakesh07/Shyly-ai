@@ -16,6 +16,30 @@ import ai.shyly.assistant.data.preferences.ThemeViewModel
 import ai.shyly.assistant.data.preferences.VoicePreferences
 import ai.shyly.assistant.data.preferences.VoicePreferencesViewModel
 import ai.shyly.assistant.ui.assistant.AssistantScreen
+import ai.shyly.assistant.ui.assistant.HomeHub
+import ai.shyly.assistant.ui.emotion.EmotionDetector
+import ai.shyly.assistant.ui.orb.MascotMood
+import ai.shyly.assistant.ui.screens.CommandHubSettingsScreen
+import ai.shyly.assistant.ui.screens.DeviceControllerScreen
+import ai.shyly.assistant.ui.screens.MediaScreen
+import ai.shyly.assistant.ui.screens.MusicScreen
+import ai.shyly.assistant.ui.screens.SecurityScreen
+import ai.shyly.assistant.ui.screens.WelcomeScreen
+import ai.shyly.assistant.data.preferences.AssistantPrefs
+import ai.shyly.assistant.data.preferences.AssistantPrefsRepository
+import ai.shyly.assistant.live.LiveKeyStore
+import ai.shyly.assistant.service.ShylyAccessibilityService
+import ai.shyly.assistant.tools.DeviceActionExecutor
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import ai.shyly.assistant.ui.auth.AuthScreen
 import ai.shyly.assistant.ui.auth.AuthUiState
 import ai.shyly.assistant.ui.auth.ConfigurationNotice
@@ -207,6 +231,112 @@ private fun AssistantApp(
         }
         syncVoiceDeadlineMonitor(voiceController, voiceDeadlineMonitor)
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefsRepo = remember { AssistantPrefsRepository(context) }
+    val assistantPrefs by prefsRepo.prefs.collectAsState(initial = AssistantPrefs())
+    val executor = remember { DeviceActionExecutor(context) }
+    var flashlightOn by remember { mutableStateOf<Boolean?>(null) }
+    var hubMessage by remember { mutableStateOf("") }
+    var liveKeyDraft by remember { mutableStateOf("") }
+    val liveKeyStore = remember { LiveKeyStore(context) }
+    if (!assistantPrefs.onboardingDone) {
+        WelcomeScreen(onStart = { scope.launch { prefsRepo.setOnboardingDone(true) } })
+        return
+    }
+    val mood = EmotionDetector.detectMood(
+        model.messages.lastOrNull()?.content.orEmpty(),
+        when (model.uiState.voiceState) {
+            ai.shyly.assistant.voice.VoiceState.LISTENING -> MascotMood.LISTENING
+            ai.shyly.assistant.voice.VoiceState.SPEAKING -> MascotMood.SPEAKING
+            else -> if (model.uiState.isStreaming) MascotMood.THINKING else MascotMood.IDLE
+        },
+    )
+    HomeHub(
+        mood = mood,
+        audioLevel = model.uiState.audioLevel,
+        statusText = hubMessage,
+        controlsContent = {
+            DeviceControllerScreen(
+                flashlightOn = flashlightOn,
+                onFlashlight = { on ->
+                    val r = executor.deviceControl("flashlight", if (on) "on" else "off")
+                    hubMessage = r.messageText()
+                    if (r is ai.shyly.assistant.tools.ActionResult.Success) flashlightOn = on
+                },
+                onPanel = { panel -> hubMessage = executor.openSettings(panel).messageText() },
+                volumePercent = null,
+                onVolume = { pct -> hubMessage = executor.deviceControl("volume", pct.toString()).messageText() },
+                batteryPercent = executor.batteryInfo().percent,
+                storageUsedPercent = executor.storageInfo().let { if (it.totalBytes > 0) ((it.totalBytes - it.freeBytes) * 100 / it.totalBytes).toInt() else null },
+                ramUsedPercent = executor.ramInfo().let { if (it.totalBytes > 0) ((it.totalBytes - it.availableBytes) * 100 / it.totalBytes).toInt() else null },
+            )
+        },
+        musicContent = {
+            MusicScreen(
+                onMediaKey = { key -> hubMessage = executor.mediaKey(key).messageText() },
+                onOpenApp = { app -> hubMessage = executor.openApp(app).messageText() },
+                onSleepTimer = { mins -> hubMessage = executor.setAlarmOrTimer(null, null, mins * 60, "Sleep timer").messageText() },
+            )
+        },
+        mediaContent = {
+            MediaScreen(
+                onYouTubeSearch = { q -> hubMessage = executor.playMedia(q, "youtube").messageText() },
+                onCast = { hubMessage = executor.openSettings("cast").messageText() },
+            )
+        },
+        securityContent = {
+            val kg = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            SecurityScreen(
+                lockStatus = when {
+                    kg == null -> ""
+                    kg.isDeviceSecure -> "Phone screen lock is set up."
+                    else -> "No screen lock set. Set one in security settings."
+                },
+                onOpenSecuritySettings = { hubMessage = executor.openSettings("security").messageText() },
+                accessibilityEnabled = ShylyAccessibilityService.isEnabled(context),
+                onOpenAccessibility = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                },
+            )
+        },
+        settingsContent = {
+            CommandHubSettingsScreen(
+                prefs = assistantPrefs,
+                onGlassBlurChange = { v -> scope.launch { prefsRepo.setGlassBlur(v) } },
+                onGlassTintChange = { v -> scope.launch { prefsRepo.setGlassTint(v) } },
+                onLanguageModeChange = { v -> scope.launch { prefsRepo.setLanguageMode(v) } },
+                onConfirmCallsChange = { v -> scope.launch { prefsRepo.setConfirmCalls(v) } },
+                onConfirmMessagesChange = { v -> scope.launch { prefsRepo.setConfirmMessages(v) } },
+                onDynamicColorChange = { v -> scope.launch { prefsRepo.setDynamicColor(v) } },
+                onAmoledChange = { v -> scope.launch { prefsRepo.setAmoled(v) } },
+                onOpenDefaultAssistantSettings = {
+                    val intents = listOf(
+                        Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+                        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+                        Intent(Settings.ACTION_SETTINGS),
+                    )
+                    for (i in intents) {
+                        if (runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) break
+                    }
+                },
+                onOpenAccessibilitySettings = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                },
+                gatewayStatus = "Gateway: shyly-ai-gateway-rakesh-2027.onrender.com (Gemini). API key stays on the gateway, not in the app.",
+                liveEnabled = assistantPrefs.liveEnabled,
+                onLiveEnabledChange = { v ->
+                    scope.launch { prefsRepo.setLiveEnabled(v) }
+                    if (!v) liveKeyDraft = ""
+                },
+                liveApiKey = liveKeyDraft,
+                onLiveApiKeyChange = { v ->
+                    liveKeyDraft = v
+                    if (v.isBlank()) liveKeyStore.clear() else liveKeyStore.store(v)
+                },
+            )
+        },
+        homeContent = {
     AssistantScreen(
         uiState = model.uiState,
         messages = model.messages,
@@ -247,6 +377,15 @@ private fun AssistantApp(
         onApproveToolConfirmation = model::approveToolConfirmation,
         onDenyToolConfirmation = model::denyToolConfirmation,
     )
+        },
+    )
+}
+
+private fun ai.shyly.assistant.tools.ActionResult.messageText(): String = when (this) {
+    is ai.shyly.assistant.tools.ActionResult.Success -> message
+    is ai.shyly.assistant.tools.ActionResult.NeedsPermission -> message
+    is ai.shyly.assistant.tools.ActionResult.NeedsConfirmation -> message
+    is ai.shyly.assistant.tools.ActionResult.Error -> message
 }
 
 /**

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">SHYLY AI</string>
+    <string name="accessibility_description">Lets SHYLY AI perform system actions you ask for: Back, Home, Recents, notifications, quick settings, lock screen. SHYLY does not read your screen content.</string>
 </resources>

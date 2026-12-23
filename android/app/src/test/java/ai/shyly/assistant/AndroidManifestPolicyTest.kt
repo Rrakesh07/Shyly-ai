@@ -64,15 +64,20 @@ class AndroidManifestPolicyTest {
                 "android.permission.INTERNET",
                 "android.permission.RECORD_AUDIO",
                 "com.android.alarm.permission.SET_ALARM",
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.CALL_PHONE",
+                "android.permission.READ_CONTACTS",
+                                "android.permission.ACCESS_NOTIFICATION_POLICY",
+                "android.permission.MODIFY_AUDIO_SETTINGS",
+                "android.permission.WRITE_SETTINGS",
             ),
             permissions.toSet(),
         )
-        assertFalse("CALL_PHONE must not be declared for ACTION_DIAL", "android.permission.CALL_PHONE" in permissions)
+        assertTrue("CALL_PHONE declared for confirmed direct calls", "android.permission.CALL_PHONE" in permissions)
         for (obsolete in listOf(
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
-            "android.permission.READ_CONTACTS",
-        )) {
+                    )) {
             assertFalse("Unexpected permission $obsolete", obsolete in permissions)
         }
 

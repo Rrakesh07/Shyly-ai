@@ -51,6 +51,9 @@ import ai.shyly.assistant.tools.AndroidAppLauncher
 import ai.shyly.assistant.tools.AndroidUrlOpener
 import ai.shyly.assistant.tools.AndroidDialerLauncher
 import ai.shyly.assistant.tools.AndroidAlarmLauncher
+import ai.shyly.assistant.tools.DeviceActionExecutor
+import ai.shyly.assistant.tools.CommandParser
+import ai.shyly.assistant.tools.ParsedCommand
 import ai.shyly.assistant.tools.OpenMeteoWeatherClient
 import ai.shyly.assistant.tools.GatewayTranslationClient
 import ai.shyly.assistant.tools.UnavailableWebSearchClient
@@ -159,6 +162,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             ),
             dialer = AndroidDialerLauncher(app),
             alarm = AndroidAlarmLauncher(app),
+            device = DeviceActionExecutor(app),
         )
     )
     private val confirmationCoordinator = ToolConfirmationCoordinator()
@@ -680,6 +684,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 val manifestPermission = Manifest.permission.WRITE_EXTERNAL_STORAGE
                 ContextCompat.checkSelfPermission(app, manifestPermission) == PackageManager.PERMISSION_GRANTED
             }
+            ToolPermission.WRITE_SETTINGS -> {
+                // Special grant, not a runtime permission: the user allows
+                // "modify system settings" on a dedicated settings screen.
+                android.provider.Settings.System.canWrite(app)
+            }
         }
     }
 
@@ -747,7 +756,73 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             detected = LanguageDetector.detect(clean),
         )
         refreshUiState()
+        // On-device phone commands run locally first: they work even when
+        // the AI provider is down, and confirmation still goes through the
+        // same pipeline gate as gateway tool calls.
+        val parsed = CommandParser.parse(clean)
+        if (parsed != null) return runLocalCommand(clean, parsed)
         return requestReply(messages + Message("user", clean))
+    }
+
+    private fun runLocalCommand(clean: String, parsed: ParsedCommand): Boolean {
+        val owner = accountId ?: return false
+        val conversationId = activeConversationId ?: return false
+        val assistant = Message("assistant", "", Status.STREAMING)
+        responseTextForUi = ""
+        messages = messages + Message("user", clean) + assistant
+        refreshUiState()
+        val snapshot = messages
+        launchPersistence(snapshot, conversationId, refreshConversations = true) {
+            repository.beginTurn(owner, conversationId, snapshot.dropLast(1), assistant, null)
+        }
+        val token = ++turnToken
+        activeActionTurnId = assistant.id
+        activeTurn = viewModelScope.launch {
+            try {
+                val pipeline = ToolPipeline(
+                    registry = toolRegistry,
+                    hasPermission = { perm -> permissionGranted(perm) },
+                    confirm = { request -> awaitToolConfirmation(request) },
+                    confirmationTimeoutMs = ToolConfirmationDeadlines.DECISION_WINDOW_MS,
+                    recorder = RoomActionExecutionRecorder(
+                        dao = database.actionExecutionDao(),
+                        conversationId = { conversationId },
+                        turnMessageId = { assistant.id },
+                    ),
+                )
+                val args = org.json.JSONObject()
+                parsed.args.forEach { (k, v) -> args.put(k, v) }
+                val result = pipeline.execute(
+                    listOf(ToolCallRequest("local-" + assistant.id, parsed.toolName, args)),
+                ) { activity ->
+                    toolActivityForUi = activity
+                    refreshUiState()
+                }
+                val text = result.fatalReason
+                    ?: result.outcomes.firstOrNull()?.message
+                    ?: "I couldn't run that command."
+                if (turnToken == token) {
+                    toolActivityForUi = null
+                    replaceLast(assistant.copy(content = text, status = Status.COMPLETE, note = ""))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (turnToken == token) {
+                    toolActivityForUi = null
+                    replaceLast(assistant.copy(
+                        content = "That command failed: " + (failure.message ?: "unknown error"),
+                        status = Status.COMPLETE, note = "",
+                    ))
+                }
+            } finally {
+                if (turnToken == token) {
+                    activeTurn = null
+                    if (toolActivityForUi != null) { toolActivityForUi = null; refreshUiState() }
+                }
+            }
+        }
+        return true
     }
 
     fun retry() {

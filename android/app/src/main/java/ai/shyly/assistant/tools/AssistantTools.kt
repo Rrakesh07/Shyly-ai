@@ -43,6 +43,9 @@ internal enum class ToolPermission {
     READ_EXTERNAL_STORAGE,
     WRITE_EXTERNAL_STORAGE,
     SET_ALARM,
+
+    /** Special "modify system settings" grant (Settings.System.canWrite), not a runtime permission. */
+    WRITE_SETTINGS,
 }
 
 internal interface AssistantTool {
@@ -337,18 +340,24 @@ internal class ToolRegistry(tools: List<AssistantTool>) {
          * implemented. Dependencies are required for execution; tests may pass fakes.
          */
         fun production(deps: ToolDependencies): ToolRegistry = ToolRegistry(
-            listOf(
-                LaunchAppTool(deps.launcher),
-                OpenWebsiteTool(deps.urlOpener),
+            buildList {
+                add(LaunchAppTool(deps.launcher))
+                add(OpenWebsiteTool(deps.urlOpener))
                 // web_search is intentionally NOT registered: no genuine
                 // search provider is configured yet, so the model must not
                 // be offered a tool that can only fail. Re-add
                 // WebSearchTool(deps.webSearch) once a provider is approved.
-                WeatherTool(deps.weather),
-                TranslationTool(deps.translation),
-                DialerTool(deps.dialer),
-                AlarmTool(deps.alarm),
-            )
+                add(WeatherTool(deps.weather))
+                add(TranslationTool(deps.translation))
+                add(DialerTool(deps.dialer))
+                add(AlarmTool(deps.alarm))
+                // Device tools (open_app, play_media, make_call, send_message,
+                // device_control, set_brightness, set_timer, share_text,
+                // device_info, quick_action) register only with a real
+                // executor, so tests without one keep the original six tools.
+                // Total with device tools: 16, exactly MAX_TOOLS.
+                deps.device?.let { addAll(deviceTools(it)) }
+            }
         )
     }
 }
@@ -362,6 +371,8 @@ internal data class ToolDependencies(
     val translation: TranslationClient,
     val dialer: DialerLauncher,
     val alarm: AlarmLauncher,
+    /** Real device executor; null in tests that do not exercise device tools. */
+    val device: DeviceActions? = null,
 )
 
 internal fun permissionMessage(tool: AssistantTool, permission: ToolPermission): String = when (permission) {
@@ -371,5 +382,6 @@ internal fun permissionMessage(tool: AssistantTool, permission: ToolPermission):
     ToolPermission.READ_EXTERNAL_STORAGE -> "Storage permission is needed to read that file."
     ToolPermission.WRITE_EXTERNAL_STORAGE -> "Storage permission is needed to save that file."
     ToolPermission.SET_ALARM -> "Alarm permission is needed before I can set one."
+    ToolPermission.WRITE_SETTINGS -> "The special modify-system-settings permission is needed before I can do that."
     ToolPermission.NONE -> "Permission is needed before I can ${tool.purpose.lowercase()}."
 }

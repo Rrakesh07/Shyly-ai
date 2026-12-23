@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
-import { configuration, createGateway, listenOptions } from './server.js';
+import { configuration, createGateway, listenOptions, TOOL_DEFINITIONS } from './server.js';
 
 const listen = async server => { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; };
 const close = async server => { server.close(); await once(server, 'close'); };
@@ -520,4 +520,44 @@ test('an upstream stream with no reply text is an empty-reply error, not done', 
     type: 'error', code: 'empty_reply',
     message: 'The AI service returned an empty reply. Please try again.',
   }]);
+});
+
+
+test('device tool definitions mirror the Android registry and are accepted', async t => {
+  assert.equal(TOOL_DEFINITIONS.length, 16);
+  assert.deepEqual(TOOL_DEFINITIONS.map(tool => tool.function.name), [
+    'launch_app', 'open_website', 'get_weather', 'translate_text', 'open_dialer',
+    'set_alarm', 'open_app', 'play_media', 'make_call', 'send_message',
+    'device_control', 'set_brightness', 'set_timer', 'share_text',
+    'device_info', 'quick_action',
+  ]);
+  for (const tool of TOOL_DEFINITIONS) {
+    assert.equal(tool.type, 'function');
+    assert.equal(tool.function.parameters.type, 'object');
+    assert.equal(tool.function.parameters.additionalProperties, false);
+  }
+  const makeCall = TOOL_DEFINITIONS.find(tool => tool.function.name === 'make_call');
+  assert.deepEqual(makeCall.function.parameters.required, ['target']);
+  assert.equal(makeCall.function.parameters.properties.direct.type, 'boolean');
+
+  // The full definition set passes gateway validation, is forwarded to the
+  // provider, and the system guidance covers the device tools. A streamed
+  // device tool call comes back on the same NDJSON contract.
+  const tools = structuredClone(TOOL_DEFINITIONS);
+  const { result, capture } = await runToolStream(t, tools, [
+    toolDelta([{ index: 0, id: 'call_1', type: 'function',
+      function: { name: 'device_control', arguments: '{"setting":"flashlight","value":"on"}' } }]),
+    textDelta(''),
+  ]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.lines, [
+    { type: 'tool_call', id: 'call_1', name: 'device_control',
+      arguments: { setting: 'flashlight', value: 'on' } },
+    { type: 'done' },
+  ]);
+  assert.deepEqual(capture.body.tools, tools);
+  assert.match(capture.body.messages[0].content, /declared device tools/);
+  assert.match(capture.body.messages[0].content, /open_app for app names/);
+  assert.match(capture.body.messages[0].content, /direct=true only when the user explicitly/);
+  assert.match(capture.body.messages[0].content, /does not let apps toggle those directly/);
 });
