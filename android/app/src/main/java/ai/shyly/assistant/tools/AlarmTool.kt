@@ -2,7 +2,7 @@ package ai.shyly.assistant.tools
 
 internal class AlarmTool(private val launcher: AlarmLauncher) : AssistantTool {
     override val name = "set_alarm"
-    override val purpose = "Open the clock app to set an alarm at a specific time"
+    override val purpose = "Set an alarm silently in the clock app (no clock screen opens; a time already past today means tomorrow)"
     override val schema = ToolSchema(
         listOf(
             ToolParameter(
@@ -52,9 +52,17 @@ internal class AlarmTool(private val launcher: AlarmLauncher) : AssistantTool {
             is AlarmLauncher.AlarmResult.Accepted -> {
                 val time = "%02d:%02d".format(result.hour, result.minute)
                 val labelPart = result.label?.let { " with label \"$it\"" } ?: ""
+                // EXTRA_SKIP_UI sets the alarm without opening the clock
+                // app; a time already past today fires tomorrow. Say so
+                // plainly instead of claiming a screen opened.
+                val now = java.util.Calendar.getInstance()
+                val passedToday = result.hour < now.get(java.util.Calendar.HOUR_OF_DAY) ||
+                    (result.hour == now.get(java.util.Calendar.HOUR_OF_DAY) &&
+                        result.minute <= now.get(java.util.Calendar.MINUTE))
+                val dayPart = if (passedToday) " tomorrow" else " today"
                 ToolResult.Success(
-                    "Alarm creation request accepted by Android for $time$labelPart. " +
-                        "The clock application was opened; confirm the alarm is saved in the clock app."
+                    "Alarm set for $time$dayPart$labelPart. " +
+                        "It was saved silently in your clock app; you can check or change it there."
                 )
             }
             is AlarmLauncher.AlarmResult.NotFound -> ToolResult.Failure(result.reason)

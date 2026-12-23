@@ -36,10 +36,20 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
     private var paused = false
     private var focusRequest: AudioFocusRequest? = null
 
+    private var initializing = false
+
     override fun initialize(callback: (Boolean) -> Unit) {
         if (released) { callback(false); return }
-        if (engine != null) { callback(ready); return }
+        if (engine != null && ready) { callback(true); return }
+        if (initializing) { callback(false); return }
+        // A previous init failure must not disable speech for the whole
+        // process: tear the failed engine down and try again on demand.
+        engine?.let { runCatching { it.shutdown() } }
+        engine = null
+        ready = false
+        initializing = true
         engine = TextToSpeech(appContext) { status ->
+            initializing = false
             ready = status == TextToSpeech.SUCCESS && !released
             val tts = engine
             if (ready && tts != null) {
@@ -93,13 +103,31 @@ internal class AndroidTextToSpeechEngine(context: Context) : SpeechOutputPort {
         }
         if (chosenVoice != null) {
             tts.voice = chosenVoice
+        } else if (preferredLanguageTag.isNotBlank() && installedVoices.isNotEmpty()) {
+            // No voice for this reply's language: say so honestly instead
+            // of reading Hindi/Nepali text with a wrong-language voice.
+            val languageName = Locale.forLanguageTag(preferredLanguageTag)
+                .getDisplayLanguage(Locale.ENGLISH).ifBlank { preferredLanguageTag }
+            failCurrent(
+                "No $languageName voice is installed on this device, so I can't read this reply aloud. " +
+                    "The text is in the chat; install a $languageName voice in your text-to-speech settings to hear it.",
+            )
+            return
         } else {
             // No installed voice matched (or the engine exposes no voice
             // list): let the engine's language API select the closest voice
             // for this reply's language rather than keeping a stale voice
             // chosen for an earlier message in another language.
-            tts.language = preferredLanguageTag.takeIf { it.isNotBlank() }
-                ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
+            val languageResult = tts.setLanguage(
+                preferredLanguageTag.takeIf { it.isNotBlank() }
+                    ?.let(Locale::forLanguageTag) ?: Locale.getDefault(),
+            )
+            if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                languageResult == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                failCurrent("No voice for this reply's language is installed on this device. The text is in the chat.")
+                return
+            }
         }
         tts.setSpeechRate(speechRate)
         currentUtteranceId = UUID.randomUUID().toString()

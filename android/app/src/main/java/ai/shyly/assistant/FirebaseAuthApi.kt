@@ -62,6 +62,51 @@ internal class FirebaseAuthApi(
         authenticate("accounts:signUp", email, password, callback)
 
     /**
+     * Sends Firebase's password-reset email (accounts:sendOobCode). The
+     * callback receives null on success or a user-safe error message.
+     * Firebase returns success even for unknown emails when email
+     * enumeration protection is on, so the UI must not claim the account
+     * exists.
+     */
+    fun sendPasswordReset(email: String, callback: (String?) -> Unit): Call {
+        val payload = JSONObject()
+            .put("requestType", "PASSWORD_RESET")
+            .put("email", email.trim())
+        val url = baseUrl.newBuilder().addPathSegment("accounts:sendOobCode")
+            .addQueryParameter("key", apiKey).build()
+        val request = Request.Builder().url(url)
+            .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+        val call = client.newCall(request)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                callback("Couldn't connect to send the reset email. Check your internet connection and try again.")
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val error = runCatching {
+                    response.use {
+                        if (it.isSuccessful) null
+                        else {
+                            val code = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+                                ?.optJSONObject("error")?.optString("message").orEmpty()
+                                .substringBefore(':').trim()
+                            when (code) {
+                                "INVALID_EMAIL" -> "That email address doesn't look valid."
+                                "EMAIL_NOT_FOUND" -> "No account was found for that email."
+                                "TOO_MANY_ATTEMPTS_TRY_LATER" ->
+                                    "Too many attempts. Please wait a while and try again."
+                                else -> "Couldn't send the reset email. Please try again."
+                            }
+                        }
+                    }
+                }.getOrDefault("Couldn't read Firebase's response. Please try again.")
+                callback(error)
+            }
+        })
+        return call
+    }
+
+    /**
      * Exchanges a refresh token for a fresh ID token via the secure-token
      * endpoint. The callback's third value is true only for permanent
      * failures (revoked/expired refresh token, disabled/deleted user) where

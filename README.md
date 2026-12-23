@@ -14,7 +14,7 @@ adb shell am start -n ai.shyly.assistant/.MainActivity
 
 On this Android/ARM64 build host use `export ANDROID_HOME="$HOME/.local/share/shyly-sdk"` and invoke `sh gradlew --max-workers=2 -Dorg.gradle.native=false -Pkotlin.compiler.execution.strategy=in-process -Pandroid.aapt2FromMavenOverride="$PREFIX/bin/aapt2"` followed by the same Gradle tasks. Local debug builds use AGP's generated per-user debug keystore; CI restores one stable debug keystore from GitHub Secrets (`SHYLY_DEBUG_KEYSTORE_BASE64`, `SHYLY_DEBUG_KEY_ALIAS`, `SHYLY_DEBUG_STORE_PASSWORD`, `SHYLY_DEBUG_KEY_PASSWORD`) and passes its path with `-PSHYLY_DEBUG_KEYSTORE_PATH=...`. Do not distribute a debug private key or use it for production. Reinstalling an APK signed by a different key fails unless the old app is uninstalled, which erases its app data.
 
-Optional Gradle properties `SHYLY_VERSION_CODE` and `SHYLY_VERSION_NAME` override the default `versionCode = 1` and `versionName = 1.0`; bump `versionCode` for each distributed update. `SHYLY_DEBUG_CHAT_URL` (Gradle property or environment variable) overrides the debug gateway URL; it accepts an HTTPS `/v1/chat` URL or `http://127.0.0.1:<port>/v1/chat`.
+Optional Gradle properties `SHYLY_VERSION_CODE` and `SHYLY_VERSION_NAME` override the default `versionCode = 10` and `versionName = 1.2.0`; bump `versionCode` for each distributed update. `SHYLY_DEBUG_CHAT_URL` (Gradle property or environment variable) overrides the debug gateway URL; it accepts an HTTPS `/v1/chat` URL or `http://127.0.0.1:<port>/v1/chat`.
 
 ## Production setup
 

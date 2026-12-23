@@ -41,13 +41,14 @@ private class JournalRecordingRecorder(
 }
 
 private class JournalTestTool(
+    confirmationRequirement: ConfirmationRequirement = ConfirmationRequirement.REQUIRED,
     private val block: suspend (ToolArguments) -> ToolResult = { ToolResult.Success("Done.") },
 ) : AssistantTool {
     override val name = "do_thing"
     override val purpose = "Do the thing."
     override val schema = ToolSchema(listOf(ToolParameter("value", "Value", ToolValueType.STRING)))
     override val requiredPermissions = listOf(ToolPermission.NONE)
-    override val confirmation = ConfirmationRequirement.NONE
+    override val confirmation = confirmationRequirement
     override val riskLevel = ToolRiskLevel.LOW_RISK
     var executions = 0
     override suspend fun execute(args: ToolArguments): ToolResult {
@@ -145,6 +146,26 @@ class ToolPipelineJournalTest {
         assertEquals(ToolOutcomeKind.UNCERTAIN, outcome.kind)
         assertTrue(outcome.mayHaveRun)
         assertFalse(outcome.success)
+    }
+
+    @Test
+    fun readOnlyToolTimeoutIsRetryableFailureNotUncertain() = runBlocking {
+        // Weather/translation-style read-only tools: a timeout changed
+        // nothing, so it is FAILED (retryable), never UNCERTAIN.
+        val recorder = JournalRecordingRecorder()
+        val tool = JournalTestTool(ConfirmationRequirement.NONE) {
+            delay(5_000); ToolResult.Success("late")
+        }
+        val pipeline = ToolPipeline(
+            ToolRegistry(listOf(tool)), { true }, { true },
+            perCallTimeoutMs = 40, readOnlyPerCallTimeoutMs = 40,
+            confirmationTimeoutMs = 1_000, totalTimeoutMs = 5_000,
+            maxRounds = ToolPipeline.MAX_TOOL_ROUNDS, recorder = recorder,
+        )
+        val outcome = pipeline.execute(listOf(journalRequest())).outcomes.single()
+        assertEquals(ToolOutcomeKind.FAILED, outcome.kind)
+        assertFalse(outcome.success)
+        assertTrue(outcome.message.contains("try again"))
     }
 
     @Test

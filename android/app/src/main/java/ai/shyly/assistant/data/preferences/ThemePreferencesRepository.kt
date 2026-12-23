@@ -49,7 +49,10 @@ class ThemePreferencesRepository(private val dataStore: DataStore<Preferences>) 
         .map { preferences -> ShylyThemeMode.fromStoredValue(preferences[themeModeKey]) }
 
     suspend fun setThemeMode(mode: ShylyThemeMode) {
-        dataStore.edit { preferences -> preferences[themeModeKey] = mode.storedValue }
+        // A corrupted/unwritable DataStore must degrade, not crash (reads
+        // already catch IOException the same way).
+        runCatching { dataStore.edit { preferences -> preferences[themeModeKey] = mode.storedValue } }
+            .onFailure { if (it !is IOException) throw it }
     }
 }
 
@@ -92,15 +95,15 @@ class VoicePreferencesRepository(private val dataStore: DataStore<Preferences>) 
         }
 
     suspend fun setLanguage(tag: String) {
-        dataStore.edit { it[languageKey] = tag }
+        runCatching { dataStore.edit { it[languageKey] = tag } }.onFailure { if (it !is IOException) throw it }
     }
 
     suspend fun setSpeechRate(rate: Float) {
-        dataStore.edit { it[speechRateKey] = rate.coerceIn(0.6f, 1.6f) }
+        runCatching { dataStore.edit { it[speechRateKey] = rate.coerceIn(0.6f, 1.6f) } }.onFailure { if (it !is IOException) throw it }
     }
 
     suspend fun setVoice(name: String) {
-        dataStore.edit { it[voiceNameKey] = name }
+        runCatching { dataStore.edit { it[voiceNameKey] = name } }.onFailure { if (it !is IOException) throw it }
     }
 }
 

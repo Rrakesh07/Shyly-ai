@@ -370,6 +370,14 @@ private fun AuthenticationScreen(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 )
+                AnimatedVisibility(model.authNotice.isNotEmpty()) {
+                    Text(
+                        model.authNotice,
+                        Modifier.padding(top = 12.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 AnimatedVisibility(model.loginError.isNotEmpty()) {
                     Text(
                         model.loginError,
@@ -398,6 +406,15 @@ private fun AuthenticationScreen(
                         createAccount -> "Create account"
                         else -> "Sign in"
                     })
+                }
+                if (!createAccount) {
+                    TextButton(
+                        enabled = !model.signingIn,
+                        onClick = { model.forgotPassword(email) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Text("Forgot password?")
+                    }
                 }
                 TextButton(
                     enabled = !model.signingIn,

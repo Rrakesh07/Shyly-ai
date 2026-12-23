@@ -22,10 +22,19 @@ internal interface AppLauncher {
     }
 
     fun launch(packageName: String): LaunchResult
+
+    /** Display label for confirmation UI, or null if it cannot be resolved. */
+    fun appLabel(packageName: String): String? = null
 }
 
 /** Real Android implementation. Must only be called from the tool execution path. */
 internal class AndroidAppLauncher(private val context: Context) : AppLauncher {
+    override fun appLabel(packageName: String): String? = runCatching {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+            .trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     override fun launch(packageName: String): AppLauncher.LaunchResult {
         val intent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: return AppLauncher.LaunchResult.NotFound(packageName)

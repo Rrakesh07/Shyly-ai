@@ -142,6 +142,7 @@ internal class ToolPipeline(
     private val maxRounds: Int = MAX_TOOL_ROUNDS,
     private val recorder: ActionExecutionRecorder = NoopActionExecutionRecorder,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val readOnlyPerCallTimeoutMs: Long = READ_ONLY_PER_CALL_TIMEOUT_MS,
 ) {
     private var roundsExecuted = 0
     private val completedSignatures = mutableSetOf<String>()
@@ -198,7 +199,7 @@ internal class ToolPipeline(
                     val request = ToolConfirmationRequest(
                         toolName = ready.tool.name,
                         label = ready.tool.purpose,
-                        details = describe(ready.arguments),
+                        details = ready.tool.confirmationDetails(ready.arguments) ?: describe(ready.arguments),
                     )
                     onActivity(activity(ready.tool, ToolExecutionPhase.AWAITING_CONFIRMATION))
                     val approved = try {
@@ -246,7 +247,17 @@ internal class ToolPipeline(
                 )
                 continue
             }
-            val budget = minOf(perCallTimeoutMs, remaining)
+            // Read-only network tools (weather, translation) legitimately take
+            // longer than a local action: an LLM translation round-trip or two
+            // sequential weather calls routinely exceed 10s, especially on a
+            // cold gateway. They have no side effect, so they get a larger
+            // budget and a retryable failure instead of UNCERTAIN.
+            val readOnly = ready.tool.riskLevel == ToolRiskLevel.LOW_RISK &&
+                ready.tool.confirmation == ConfirmationRequirement.NONE
+            val budget = minOf(
+                if (readOnly) readOnlyPerCallTimeoutMs else perCallTimeoutMs,
+                remaining,
+            )
             // Duplicate side-effect prevention: never run the identical
             // tool+arguments twice in one turn, even across rounds.
             val signature = ready.tool.name + "|" + ready.arguments.asJson().toString()
@@ -305,11 +316,19 @@ internal class ToolPipeline(
                 }
                 val overranBudget = nowMs() - executionStartedAt > budget
                 outcome = if (result == null || overranBudget) {
-                    ToolOutcome(
-                        ready.call, success = false,
-                        message = "The action took too long and may not have finished. I won't repeat it automatically.",
-                        executed = false, kind = ToolOutcomeKind.UNCERTAIN,
-                    )
+                    if (readOnly) {
+                        ToolOutcome(
+                            ready.call, success = false,
+                            message = "That lookup took too long. Nothing was changed; please try again.",
+                            executed = true, kind = ToolOutcomeKind.FAILED,
+                        )
+                    } else {
+                        ToolOutcome(
+                            ready.call, success = false,
+                            message = "The action took too long and may not have finished. I won't repeat it automatically.",
+                            executed = false, kind = ToolOutcomeKind.UNCERTAIN,
+                        )
+                    }
                 } else {
                     validateResult(ready.call, result)
                 }
@@ -392,7 +411,8 @@ internal class ToolPipeline(
         const val MAX_CALLS_PER_ROUND = 8
         val DEFAULT_PER_CALL_TIMEOUT_MS: Long = TimeUnit.SECONDS.toMillis(10)
         val DEFAULT_CONFIRMATION_TIMEOUT_MS: Long = ToolConfirmationDeadlines.DECISION_WINDOW_MS
-        val DEFAULT_TOTAL_TIMEOUT_MS: Long = TimeUnit.SECONDS.toMillis(60)
+        val READ_ONLY_PER_CALL_TIMEOUT_MS: Long = TimeUnit.SECONDS.toMillis(45)
+        val DEFAULT_TOTAL_TIMEOUT_MS: Long = TimeUnit.SECONDS.toMillis(90)
         const val TOO_MANY_CALLS = "I asked for too many actions at once, so I stopped."
         const val ROUND_LIMIT = "I stopped after three rounds of actions to keep things safe."
     }

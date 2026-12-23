@@ -38,10 +38,10 @@ class AlarmToolTest {
         val result = tool.execute(ToolArguments(mapOf("hour" to ToolValue.Whole(7), "minute" to ToolValue.Whole(30), "label" to ToolValue.Text("Wake up"))))
         assertTrue(result is ToolResult.Success)
         val msg = (result as ToolResult.Success).message
-        assertTrue(msg.contains("Alarm creation request accepted"))
+        assertTrue(msg.contains("Alarm set for"))
         assertTrue(msg.contains("07:30"))
         assertTrue(msg.contains("Wake up"))
-        assertTrue(msg.contains("confirm the alarm is saved"))
+        assertTrue(msg.contains("saved silently"))
         assertEquals(1, launcher.opened.size)
         assertEquals(FakeAlarmLauncher.Call(7, 30, "Wake up"), launcher.opened.single())
     }

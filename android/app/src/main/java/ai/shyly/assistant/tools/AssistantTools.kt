@@ -56,6 +56,9 @@ internal interface AssistantTool {
     val riskLevel: ToolRiskLevel
 
     suspend fun execute(args: ToolArguments): ToolResult
+
+    /** Human-readable confirmation details; null uses the raw arguments. */
+    fun confirmationDetails(args: ToolArguments): String? = null
 }
 
 /** Fail-closed decision computed from a tool's declared classification. */
@@ -151,6 +154,16 @@ internal class LaunchAppTool(private val launcher: AppLauncher) : AssistantTool 
     override val requiredPermissions = listOf(ToolPermission.NONE)
     override val confirmation = ConfirmationRequirement.REQUIRED
     override val riskLevel = ToolRiskLevel.LOW_RISK
+
+    override fun confirmationDetails(args: ToolArguments): String? {
+        val packageName = args.text("packageName")?.trim().orEmpty()
+        if (packageName.isEmpty()) return null
+        // Show the app's real name so the user approves what they asked for,
+        // not an opaque package id.
+        val label = launcher.appLabel(packageName)
+        return if (label != null) "App: $label\nPackage: $packageName"
+        else "App package: $packageName (app name could not be verified)"
+    }
 
     override suspend fun execute(args: ToolArguments): ToolResult {
         val packageName = args.text("packageName")?.trim()

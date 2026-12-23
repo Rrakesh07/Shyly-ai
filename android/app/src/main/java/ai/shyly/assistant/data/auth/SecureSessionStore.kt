@@ -65,7 +65,16 @@ internal class SecureSessionStore(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     /** Synchronous commit: a session that only reached apply() could be lost on process death. */
-    fun save(session: StoredSession): Boolean = runCatching {
+    fun save(session: StoredSession): Boolean {
+        if (saveOnce(session)) return true
+        // Key may have been invalidated (lock-screen/biometric change):
+        // destroy ciphertext + key and retry once with a fresh key instead
+        // of failing silently on every restart forever.
+        clear()
+        return saveOnce(session)
+    }
+
+    private fun saveOnce(session: StoredSession): Boolean = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey(createIfMissing = true))
         val iv = cipher.iv
@@ -77,7 +86,18 @@ internal class SecureSessionStore(context: Context) {
         prefs.edit().putString(KEY_CIPHERTEXT, Base64.encodeToString(blob, Base64.NO_WRAP)).commit()
     }.getOrDefault(false)
 
-    fun load(): StoredSession? = runCatching {
+    fun load(): StoredSession? {
+        val loaded = loadOnce()
+        if (loaded == null && prefs.contains(KEY_CIPHERTEXT)) {
+            // Undecryptable ciphertext (invalidated key / corruption) can
+            // never become readable again; clear it so the next sign-in
+            // persists with a fresh key.
+            clear()
+        }
+        return loaded
+    }
+
+    private fun loadOnce(): StoredSession? = runCatching {
         val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
         val blob = Base64.decode(encoded, Base64.NO_WRAP)
         if (blob.size < 2) return null

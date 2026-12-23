@@ -147,7 +147,8 @@ internal fun AssistantScreen(
     onDenyToolConfirmation: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var draft by rememberSaveable { mutableStateOf("") }
+    // Keyed by account: an unsent draft must not leak to the next sign-in.
+    var draft by rememberSaveable(userEmail) { mutableStateOf("") }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
@@ -220,7 +221,7 @@ internal fun AssistantScreen(
     LaunchedEffect(lastMessage?.id, lastMessage?.status) {
         val message = lastMessage ?: return@LaunchedEffect
         if (message.status == Status.STREAMING) sawStreamingId = message.id
-        if (message.status == Status.COMPLETE && message.role == "assistant") {
+        if ((message.status == Status.COMPLETE || message.status == Status.INTERRUPTED) && message.role == "assistant") {
             if (expressiveMessageId != message.id) {
                 expressiveMessageId = message.id
                 val ageMs = System.currentTimeMillis() - message.createdAt
@@ -364,9 +365,12 @@ internal fun AssistantScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { draft = it.take(12_000) },
                     modifier = Modifier.weight(1f).testTag("assistant-draft"),
                     placeholder = { Text("Ask or tell SHYLY…") },
+                    supportingText = if (draft.length > 10_000) {
+                        { Text("${draft.length} / 12000 characters") }
+                    } else null,
                     maxLines = 3,
                     shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -728,7 +732,7 @@ private fun SettingsContent(
     var showPersonalization by rememberSaveable { mutableStateOf(false) }
     var showMemory by rememberSaveable { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -748,7 +752,10 @@ private fun SettingsContent(
         ) { showPersonalization = true }
         SettingsRow(
             "Memory",
-            if (memory.enabled) "Preferred language and ${memory.facts.size} saved fact(s)." else "Off — nothing is remembered between conversations.",
+            if (memory.enabled) {
+                "Preferred language and ${memory.facts.size} saved fact(s)." +
+                    if (memory.facts.size > 12) " The first 12 are included in replies." else ""
+            } else "Off — nothing is remembered between conversations.",
         ) { showMemory = true }
 
         HorizontalDivider(Modifier.padding(vertical = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -770,7 +777,7 @@ private fun SettingsContent(
                 // Keep the two language switches coherent: an explicit
                 // speech language also becomes the preferred reply language
                 // when memory is on (never silently enables memory).
-                if (memory.enabled && updated.languageTag.isNotBlank() &&
+                if (memory.enabled &&
                     updated.languageTag != voicePreferences.languageTag &&
                     updated.languageTag != memory.preferredLanguageTag
                 ) {
@@ -794,15 +801,16 @@ private fun SettingsContent(
                 onMemoryChanged(updated)
                 // Saving a preferred reply language syncs the speech
                 // language to it, so listening, replies and speaking agree.
-                if (updated.enabled && updated.preferredLanguageTag.isNotBlank() &&
+                if (updated.enabled &&
                     updated.preferredLanguageTag != voicePreferences.languageTag
                 ) {
                     val selectedVoice = voiceController.availableVoices
                         .firstOrNull { it.name == voicePreferences.voiceName }
                     val keepVoice = selectedVoice != null &&
-                        SpeechLanguageMatcher.matchesLanguage(
-                            selectedVoice.languageTag, updated.preferredLanguageTag,
-                        )
+                        (updated.preferredLanguageTag.isBlank() ||
+                            SpeechLanguageMatcher.matchesLanguage(
+                                selectedVoice.languageTag, updated.preferredLanguageTag,
+                            ))
                     onVoicePreferencesChanged(
                         voicePreferences.copy(
                             languageTag = updated.preferredLanguageTag,
@@ -881,7 +889,7 @@ private fun VoiceSettingsSheet(
         !SpeechLanguageMatcher.matchesLanguage(selectedVoice.languageTag, preferences.languageTag)
     val installedVoiceLanguages = voices.map { it.languageTag }.distinct().sorted()
     ShylySheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Voice", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text("Done") }

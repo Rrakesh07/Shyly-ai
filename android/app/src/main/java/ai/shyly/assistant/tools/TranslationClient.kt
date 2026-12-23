@@ -71,7 +71,9 @@ internal class GatewayTranslationClient(
             body = payload.toString().toRequestBody(JSON_MEDIA),
         )
 
-        val raw = client.newCall(request).execute().use { resp ->
+        val raw = client.newBuilder()
+            .callTimeout(40, java.util.concurrent.TimeUnit.SECONDS)
+            .build().newCall(request).execute().use { resp ->
             val source = resp.body?.source()
                 ?: throw IOException("Empty translation response.")
             if (!resp.isSuccessful) {

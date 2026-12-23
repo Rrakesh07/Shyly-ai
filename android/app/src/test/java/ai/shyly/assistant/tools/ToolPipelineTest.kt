@@ -129,7 +129,7 @@ class ToolPipelineTest {
 
     @Test
     fun executionTimeoutIsUncertainNeverClaimedStoppedOrRetryable() = runBlocking {
-        val tool = TestTool { delay(5_000); ToolResult.Success("late") }
+        val tool = TestTool(confirmation = ConfirmationRequirement.REQUIRED) { delay(5_000); ToolResult.Success("late") }
         val result = pipeline(ToolRegistry(listOf(tool)), perCallTimeoutMs = 40)
             .execute(listOf(request()))
         val outcome = result.outcomes.single()
@@ -280,7 +280,7 @@ class ToolPipelineTest {
     @Test
     fun timeoutRecordsAnUncertainOutcomeThatBlocksRetry() = runBlocking {
         val recorder = RecordingRecorder(mutableListOf())
-        val tool = TestTool { delay(5_000); ToolResult.Success("late") }
+        val tool = TestTool(confirmation = ConfirmationRequirement.REQUIRED) { delay(5_000); ToolResult.Success("late") }
         val result = pipeline(
             ToolRegistry(listOf(tool)),
             perCallTimeoutMs = 40,

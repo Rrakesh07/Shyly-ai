@@ -101,7 +101,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Memory facts left out of the most recent request by the guidance budget (GW-2). */
     var memoryFactsOmitted by mutableStateOf(0); private set
     var loginError by mutableStateOf(""); private set
+    var authNotice by mutableStateOf(""); private set
     var storageError by mutableStateOf(""); private set
+    /** True when the active conversation failed to load: sending is blocked so a new turn can never overwrite its saved history. */
+    var conversationLoadFailed by mutableStateOf(false); private set
     var conversations by mutableStateOf(emptyList<ConversationEntity>()); private set
     var activeConversationId by mutableStateOf<String?>(null); private set
     var messages by mutableStateOf(emptyList<Message>()); private set
@@ -162,10 +165,36 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun signIn(email: String, password: String) = authenticate(email, password, createAccount = false)
     fun signUp(email: String, password: String) = authenticate(email, password, createAccount = true)
-    fun clearAuthError() { loginError = "" }
+    fun clearAuthError() { loginError = ""; authNotice = "" }
+
+    /** Sends a Firebase password-reset email for [email]. */
+    fun forgotPassword(email: String) {
+        val clean = email.trim()
+        if (clean.isEmpty() || !clean.contains('@')) {
+            loginError = "Enter your email above, then tap Forgot password."
+            return
+        }
+        if (BuildConfig.FIREBASE_KEY.isEmpty()) {
+            loginError = "Firebase Authentication isn't configured for this app."
+            return
+        }
+        loginError = ""
+        authNotice = "Sending password-reset email…"
+        authApi.sendPasswordReset(clean) { error ->
+            main.post {
+                if (error == null) {
+                    authNotice = "If an account exists for $clean, a password-reset email is on its way. Check your inbox and spam folder."
+                } else {
+                    authNotice = ""
+                    loginError = error
+                }
+            }
+        }
+    }
 
     private fun authenticate(email: String, password: String, createAccount: Boolean) {
         if (signingIn) return
+        restoreJob?.cancel(); restoringSession = false
         AuthValidation.error(email, password)?.let { loginError = it; return }
         if (BuildConfig.FIREBASE_KEY.isEmpty()) {
             loginError = "Firebase Authentication isn't configured for this app."
@@ -222,7 +251,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (BuildConfig.FIREBASE_KEY.isEmpty()) return
         val stored = runCatching { sessionStore.load() }.getOrNull() ?: return
         restoringSession = true
-        signingIn = true
+        // Do not set signingIn: manual sign-in stays available and supersedes restore.
         restoreJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
             val session = if (stored.idToken.isNotBlank() &&
@@ -235,13 +264,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     RefreshAttempt.PermanentFailure -> {
                         sessionStore.clear()
                         restoringSession = false
-                        signingIn = false
                         loginError = "Your session has expired. Sign in again."
                         return@launch
                     }
                     RefreshAttempt.TransientFailure -> {
                         restoringSession = false
-                        signingIn = false
                         loginError = "Couldn't restore your session. Check your connection, or sign in again."
                         return@launch
                     }
@@ -250,7 +277,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             // The user may have signed in manually (or out) while restoring.
             if (signedIn || accountId != null) {
                 restoringSession = false
-                signingIn = false
                 return@launch
             }
             persistSession(stored.email, session)
@@ -402,7 +428,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val backup = accountPreferences.getString(backupKey, null)
         if (backup != null) {
             val recovered = runCatching { Transcript.restore(backup) }.getOrNull()
-            if (recovered != null) {
+            if (!recovered.isNullOrEmpty()) {
                 repository.restoreSnapshot(activeConversation, recovered)
                 val checked = repository.load(id, activeConversation.id).orEmpty()
                 if (sameTranscript(checked, recovered)) accountPreferences.edit().remove(backupKey).commit()
@@ -458,6 +484,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         conversations = listOf(item) + conversations
         prefs.edit().putString(ACTIVE_CONVERSATION_KEY, id).apply()
         storageError = ""
+        conversationLoadFailed = false
         responseTextForUi = ""
         voiceResetSignal++
         refreshUiState()
@@ -481,9 +508,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 val loaded = runCatching { withContext(Dispatchers.IO) { repository.load(owner, id) } }
                 if (accountId != owner || activeConversationId != id) return@withLock
                 loaded.onSuccess { result ->
-                    if (result == null) storageError = "That conversation is no longer available."
-                    else { messages = result; storageError = "" }
-                }.onFailure { storageError = "Couldn't open this conversation. Its saved data was left untouched." }
+                    if (result == null) { conversationLoadFailed = true; storageError = "That conversation is no longer available." }
+                    else { messages = result; storageError = ""; conversationLoadFailed = false }
+                }.onFailure { conversationLoadFailed = true; storageError = "Couldn't open this conversation. Its saved data was left untouched. Open another conversation or start a new one." }
                 // Rehydrate the durable "action may have run" record so a turn
                 // interrupted by process death is never offered a retry that
                 // could repeat a side effect.
@@ -501,7 +528,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val clean = title.trim().take(80)
         if (clean.isEmpty()) return
         conversations = conversations.map { if (it.id == id) it.copy(title = clean, titleIsCustom = true) else it }
-        launchPersistence(messages, id, refreshConversations = true) {
+        // No recovery snapshot for rename: the active conversation's messages
+        // must never be restored over the renamed conversation.
+        launchPersistence(emptyList(), id, refreshConversations = true) {
             check(repository.rename(owner, id, clean)) { "Conversation no longer exists" }
         }
     }
@@ -703,7 +732,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send(text: String): Boolean {
-        if (text.isBlank() || !signedIn || active != null || activeTurn?.isActive == true) return false
+        if (text.isBlank() || !signedIn || conversationLoadFailed || active != null || activeTurn?.isActive == true) return false
         val clean = text.trim()
         // H4: a stale voice error must not keep showing once the user sends.
         voiceErrorForUi = ""
@@ -1222,7 +1251,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                         if (prefsForAccount.contains(recoveryKey(id))) prefsForAccount.edit().remove(recoveryKey(id)).commit()
                         null
                     } catch (failure: Exception) {
-                        prefsForAccount.edit().putString(recoveryKey(id), Transcript.save(snapshot)).commit()
+                        // An empty snapshot must never become a recovery copy:
+                        // restoring it would clear the conversation's history.
+                        if (snapshot.isNotEmpty()) {
+                            prefsForAccount.edit().putString(recoveryKey(id), Transcript.save(snapshot)).commit()
+                        }
                         failure
                     }
                 }

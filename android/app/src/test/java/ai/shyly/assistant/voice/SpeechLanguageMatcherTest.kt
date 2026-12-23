@@ -82,10 +82,14 @@ class SpeechLanguageMatcherTest {
         )
     }
 
-    @Test fun missingLanguageFallsBackToDeviceDefaultThenNull() {
+    @Test fun missingLanguageNeverSubstitutesAnotherLanguageVoice() {
+        // A reply in a language with no installed voice must not be read by
+        // a different language's voice.
+        assertNull(SpeechLanguageMatcher.selectVoice(voices, "", "ja", "en-US"))
+        // No language specified: device-default fallback still applies.
         assertEquals(
             "en-us-1",
-            SpeechLanguageMatcher.selectVoice(voices, "", "ja", "en-US")?.name,
+            SpeechLanguageMatcher.selectVoice(voices, "", "", "en-US")?.name,
         )
         // No requested or default voice exists: let Android keep its default.
         assertNull(SpeechLanguageMatcher.selectVoice(voices, "", "ja", "ko-KR"))

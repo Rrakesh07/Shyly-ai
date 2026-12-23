@@ -78,6 +78,10 @@ internal object SpeechLanguageMatcher {
                     compareBy<VoiceChoice>({ normalizeTag(it.languageTag) }, { it.name }),
                 )
         }
-        return forLanguage(preferredLanguageTag) ?: forLanguage(defaultLanguageTag)
+        // Never substitute a different language's voice for a reply: a Hindi
+        // reply read by an English voice is gibberish. Device-default
+        // fallback is only for "no language specified" (Auto/unknown).
+        return forLanguage(preferredLanguageTag)
+            ?: if (normalizeTag(preferredLanguageTag).isEmpty()) forLanguage(defaultLanguageTag) else null
     }
 }
