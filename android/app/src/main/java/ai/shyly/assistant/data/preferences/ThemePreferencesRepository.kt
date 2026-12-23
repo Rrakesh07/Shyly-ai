@@ -25,7 +25,8 @@ enum class ShylyThemeMode(val storedValue: String, val title: String, val descri
     ;
 
     companion object {
-        fun fromStoredValue(value: String?): ShylyThemeMode = entries.firstOrNull { it.storedValue == value } ?: SYSTEM
+        // Default is dark navy (Rakesh design); a saved choice always wins.
+        fun fromStoredValue(value: String?): ShylyThemeMode = entries.firstOrNull { it.storedValue == value } ?: DARK
     }
 }
 
@@ -62,7 +63,7 @@ class ThemeViewModel(app: Application) : AndroidViewModel(app) {
     val themeMode = repository.themeMode.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        ShylyThemeMode.SYSTEM,
+        ShylyThemeMode.DARK,
     )
 
     fun setThemeMode(mode: ShylyThemeMode) {

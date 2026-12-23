@@ -44,8 +44,8 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 30)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "3.0.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 31)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "3.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")

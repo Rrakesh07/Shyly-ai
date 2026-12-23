@@ -247,12 +247,9 @@ internal fun MessageRow(
             Text(
                 message.note.ifBlank { "Response stopped. You can retry." },
                 Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (message.note.isNotBlank()) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
             )
         }
         val showCopy = message.content.isNotBlank() && message.status != Status.STREAMING

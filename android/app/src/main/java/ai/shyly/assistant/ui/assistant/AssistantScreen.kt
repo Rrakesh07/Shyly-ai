@@ -69,7 +69,8 @@ import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.VoicePreferences
 import ai.shyly.assistant.language.AssistantLanguage
 import ai.shyly.assistant.ui.components.ShylySheet
-import ai.shyly.assistant.ui.orb.ShylyOrb
+import ai.shyly.assistant.ui.orb.MascotOrb
+import ai.shyly.assistant.ui.orb.toMascotMood
 import ai.shyly.assistant.ui.settings.AppearanceDialog
 import ai.shyly.assistant.voice.VoiceAssistantController
 import ai.shyly.assistant.voice.VoiceSettings
@@ -334,8 +335,8 @@ internal fun AssistantScreen(
                 },
                 contentAlignment = Alignment.Center,
             ) {
-                ShylyOrb(
-                    emotion = displayEmotion,
+                MascotOrb(
+                    mood = displayEmotion.toMascotMood(),
                     modifier = Modifier
                         .size(orbSize)
                         .clickable(
@@ -347,6 +348,7 @@ internal fun AssistantScreen(
                                 "Assistant orb. ${voiceTapLabel(uiState.voiceState)}."
                         },
                     audioLevel = uiState.audioLevel,
+                    reducedMotion = reducedMotion,
                 )
             }
             Text(
@@ -360,11 +362,10 @@ internal fun AssistantScreen(
                 ),
                 Modifier.fillMaxWidth().padding(top = 2.dp, start = 24.dp, end = 24.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 color = when {
-                    hasError && displayEmotion == OrbEmotion.IDLE ->
-                        MaterialTheme.colorScheme.error
-                    displayEmotion == OrbEmotion.ERROR -> MaterialTheme.colorScheme.error
+                    hasError || displayEmotion == OrbEmotion.ERROR ->
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     displayEmotion == OrbEmotion.LISTENING ||
                         displayEmotion == OrbEmotion.SPEAKING ||
                         displayEmotion == OrbEmotion.HAPPY ||
@@ -393,8 +394,8 @@ internal fun AssistantScreen(
                         distinctError.orEmpty(),
                         Modifier.weight(1f, fill = false)
                             .semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -494,8 +495,8 @@ internal fun AssistantScreen(
                     storageError,
                     Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 2.dp)
                         .semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

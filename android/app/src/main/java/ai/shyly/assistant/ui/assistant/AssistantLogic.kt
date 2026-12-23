@@ -67,7 +67,7 @@ internal fun orbSizeDp(
         else -> 72
     }
     if (keyboardVisible) {
-        size = minOf(size, if (messageCount == 0) 128 else 88)
+        size = minOf(size, if (messageCount == 0) 120 else 76)
     }
     if (availableHeightDp < 560) size = minOf(size, 120)
     if (availableHeightDp < 460) size = minOf(size, 84)
@@ -88,7 +88,7 @@ internal fun statusLabel(
     toolActivityText != null -> toolActivityText
     hasError && emotion != OrbEmotion.LISTENING &&
         emotion != OrbEmotion.THINKING && emotion != OrbEmotion.ACTING &&
-        emotion != OrbEmotion.SPEAKING -> "Something needs attention"
+        emotion != OrbEmotion.SPEAKING -> "Something interrupted that"
     else -> when (emotion) {
         OrbEmotion.IDLE -> "Ready when you are"
         OrbEmotion.LISTENING -> "Listening"

@@ -61,8 +61,8 @@ private fun mascotParamsFor(mood: MascotMood): MascotParams = when (mood) {
     MascotMood.CONTROLLER -> MascotParams(0.85f, 0f, 0.7f, 1f, 1f, 0f, 0f, 0f, 0.3f, 0.6f, 0.6f)
     MascotMood.SECURITY -> MascotParams(0.95f, 0.05f, 0.9f, 0f, 1.05f, 0f, -0.02f, 0f, 0.5f, 0.9f, 1f)
     MascotMood.SLEEPY -> MascotParams(0.45f, 0.1f, 0.25f, 0f, 0.95f, 0f, 0.04f, 3f, 0.08f, 0.8f, 0.35f)
-    MascotMood.ERROR -> MascotParams(0.35f, 1f, 0.2f, 0.7f, 0.92f, 0f, 0.06f, -2f, 0.05f, 0.3f, 0.1f)
-    MascotMood.CONFUSED -> MascotParams(0.6f, 0.25f, 0.45f, 0.9f, 1f, -0.07f, -0.03f, 5f, 0.2f, 0.6f, 0.4f)
+    MascotMood.ERROR -> MascotParams(0.65f, 0.32f, 0.35f, 0.85f, 1.18f, 0f, 0.05f, -2f, 0.05f, 0.95f, 0.4f)
+    MascotMood.CONFUSED -> MascotParams(0.65f, 0.12f, 0.45f, 0.95f, 1.1f, -0.07f, -0.03f, 5f, 0.2f, 0.8f, 0.45f)
 }
 
 private fun lerpParams(a: MascotParams, b: MascotParams, t: Float): MascotParams {
@@ -306,7 +306,8 @@ private fun DrawScope.drawEars(c: Offset, r: Float, cyan: Color, pink: Color, vi
             quadraticBezierTo(baseX, c.y - r * 0.80f, baseX - side * r * 0.16f, c.y - r * 0.74f)
             close()
         }
-        drawPath(inner, pink.copy(alpha = 0.75f))
+        drawPath(ear, Color.White.copy(alpha = 0.55f), style = Stroke(width = r * 0.035f))
+        drawPath(inner, pink.copy(alpha = 0.85f))
     }
 }
 

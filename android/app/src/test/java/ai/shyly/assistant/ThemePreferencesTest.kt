@@ -35,7 +35,7 @@ class ThemePreferencesTest {
         try {
             val firstStore = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
             val firstRepository = ThemePreferencesRepository(firstStore)
-            assertEquals(ShylyThemeMode.SYSTEM, firstRepository.themeMode.first())
+            assertEquals(ShylyThemeMode.DARK, firstRepository.themeMode.first())
             firstRepository.setThemeMode(ShylyThemeMode.DARK)
             assertEquals(ShylyThemeMode.DARK, firstRepository.themeMode.first())
             scope.coroutineContext[Job]?.cancelAndJoin()
