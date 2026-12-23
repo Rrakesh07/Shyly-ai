@@ -44,8 +44,8 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 12)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "1.3.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 20)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "2.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")
@@ -103,6 +103,8 @@ dependencies {
     kapt("androidx.room:room-compiler:2.6.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
     implementation("androidx.compose.material3:material3")
+    // @Preview annotations in main sources (auth/appearance previews).
+    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

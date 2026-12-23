@@ -1,97 +1,91 @@
 package ai.shyly.assistant.ui.components
 
-import androidx.compose.foundation.BorderStroke
+import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import ai.shyly.assistant.ui.theme.LocalShylyTokens
+import ai.shyly.assistant.ui.theme.LocalShylyGlass
 import ai.shyly.assistant.ui.theme.ShylyTokens
 
 /**
- * Translucent glass surface: token alpha over the ambient backdrop, a
- * gradient hairline border (cyan -> blue -> violet), a soft top sheen and
- * a diffused shadow. No backdrop blur — see [ShylyTokens.Glass].
+ * SHYLY glass: translucent gradient fill + hairline gradient border +
+ * inner top highlight, clipped to the large corner radius.
+ *
+ * Deliberately NOT a Material Surface and with no shadow/elevation at
+ * all: a shadow under a see-through surface renders as a stray grey
+ * rectangle inside/behind it (the 1.3.0 input-bar artifact). Depth comes
+ * from the backdrop glow showing through the fill, plus — on API 31+ —
+ * a real-blurred accent bloom clipped inside the top edge. Older phones
+ * get the same translucent fill with a soft radial bloom instead.
  */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(ShylyTokens.Spacing.xl),
-    shape: Shape? = null,
-    emphasized: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val tokens = LocalShylyTokens.current
-    val dark = tokens.dark
-    val panelShape = shape ?: MaterialTheme.shapes.large
-    val borderAlpha = ShylyTokens.Glass.borderAlpha(dark) * if (emphasized) 1.35f else 1f
+    val glass = LocalShylyGlass.current
+    val shape = MaterialTheme.shapes.large
+    val fill = Brush.verticalGradient(listOf(glass.fillTop, glass.fillBottom))
     val edge = Brush.linearGradient(
-        listOf(
-            tokens.colors.glowCyan.copy(alpha = borderAlpha),
-            tokens.colors.glowBlue.copy(alpha = borderAlpha * 0.75f),
-            tokens.colors.glowViolet.copy(alpha = borderAlpha),
-        ),
+        listOf(glass.edgeCyan, glass.edgeNeutral, glass.edgeViolet),
     )
-    val surfaceAlpha = (ShylyTokens.Glass.surfaceAlpha(dark) + if (emphasized) 0.06f else 0f)
-        .coerceAtMost(0.97f)
-    Surface(
-        modifier = modifier,
-        shape = panelShape,
-        color = colors.surface.copy(alpha = surfaceAlpha),
-        contentColor = colors.onSurface,
-        border = BorderStroke(ShylyTokens.Glass.borderWidth, edge),
-        shadowElevation = if (dark) ShylyTokens.Elevation.glassDark else ShylyTokens.Elevation.glass,
-        tonalElevation = 0.dp,
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(fill, shape)
+            .border(ShylyTokens.hairline, edge, shape),
     ) {
-        Box(Modifier.clip(panelShape)) {
-            // Top-edge light catch: a thin sheen fading into the panel,
-            // the cue that reads as "glass" without any blur pass.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = ShylyTokens.Glass.sheenAlpha(dark)),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
+        // Accent bloom behind the top edge, clipped by the panel shape.
+        // Real blur (RenderEffect) on API 31+; the radial gradient alone
+        // is the pre-31 fallback. Purely decorative, never intercepts.
+        val bloom = Modifier
+            .align(Alignment.TopCenter)
+            .offset(y = (-56).dp)
+            .size(width = 260.dp, height = 120.dp)
+            .background(
+                Brush.radialGradient(
+                    listOf(glass.innerBloom, glass.innerBloom.copy(alpha = 0f)),
+                ),
             )
+        Box(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) bloom.blur(ShylyTokens.Blur.glassGlow) else bloom)
+
+        // Inner top highlight: the light catching the glass edge.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp)
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, glass.topHighlight, Color.Transparent),
+                    ),
+                ),
+        )
+
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.padding(contentPadding), content = content)
         }
     }
-}
-
-/** Hairline divider tinted for glass surfaces. */
-@Composable
-internal fun GlassDivider(modifier: Modifier = Modifier, thickness: Dp = 1.dp) {
-    val tokens = LocalShylyTokens.current
-    val alpha = if (tokens.dark) {
-        ShylyTokens.Glass.hairlineAlphaDark
-    } else {
-        ShylyTokens.Glass.hairlineAlphaLight
-    }
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(thickness)
-            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha)),
-    )
 }

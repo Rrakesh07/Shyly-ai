@@ -1,20 +1,25 @@
 package ai.shyly.assistant.ui.orb
 
+import android.content.ContextWrapper
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -24,64 +29,43 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import ai.shyly.assistant.assistant.OrbEmotion
-import ai.shyly.assistant.ui.theme.LocalShylyTokens
+import ai.shyly.assistant.ui.theme.LocalShylyGlass
 import ai.shyly.assistant.ui.theme.ShylyTokens
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.random.Random
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
 
 /**
- * The signature SHYLY AI orb: a layered glass sphere drawn entirely in
- * Canvas — radial cyan / electric-blue / violet diffusion, rim light,
- * specular highlight, a capped particle field, expressive eyes with
- * blinking, brows and a subtle mouth.
+ * The SHYLY orb (Stage 4): a deep, living glass sphere drawn entirely
+ * with Canvas — layered inner light clouds, rim, specular reflections,
+ * capped particles, and TWO soft glowing eyes. No mouth, no eyebrows,
+ * no pupils, no smiley, no image.
  *
- * Performance contract: every animated value lives in an [Animatable]
- * that is read only inside the draw phase ([drawWithCache] /
- * [graphicsLayer] lambdas), so animation never recomposes the screen.
- * Pausing when off-screen is the caller's lifecycle concern; removing
- * this composable from composition stops all of its effects.
- *
- * @param audioLevel real microphone/TTS level 0..1; drives listening and
- *   speaking scale, ring and mouth. Ignored in other states.
- * @param reducedMotion null follows the system animator-duration scale
- *   (0 = reduced); pass explicitly to override. Reduced motion freezes
- *   ambient float/blink/particles and snaps state changes, while state
- *   colour, face and a damped audio response remain.
+ * Motion rules:
+ * - State changes spring between [OrbVisualParams]; the spring progress
+ *   is read only inside the Canvas draw block, so transitions redraw
+ *   without recomposing.
+ * - One frame clock drives breath / swirl / ripple / sweep phases,
+ *   also read only in draw. It stops when the lifecycle pauses and
+ *   when the user has reduced motion on (animator scale 0); real
+ *   audio-level response stays, because that is input, not decoration.
  */
 @Composable
 internal fun ShylyOrb(
     emotion: OrbEmotion,
     modifier: Modifier = Modifier,
     audioLevel: Float = 0f,
-    reducedMotion: Boolean? = null,
-) {
-    ShylyOrb(
-        state = OrbStateMapping.fromEmotion(emotion),
-        modifier = modifier,
-        audioLevel = audioLevel,
-        reducedMotion = reducedMotion,
-    )
-}
-
-@Composable
-internal fun ShylyOrb(
-    state: ShylyOrbState,
-    modifier: Modifier = Modifier,
-    audioLevel: Float = 0f,
-    reducedMotion: Boolean? = null,
 ) {
     val context = LocalContext.current
-    val systemReducedMotion = remember(context) {
+    val dark = LocalShylyGlass.current.isDark
+    val reducedMotion = remember(context) {
         runCatching {
             Settings.Global.getFloat(
                 context.contentResolver,
@@ -90,246 +74,284 @@ internal fun ShylyOrb(
             ) == 0f
         }.getOrDefault(false)
     }
-    val reduced = reducedMotion ?: systemReducedMotion
-    val tokens = LocalShylyTokens.current
-    val errorColor = MaterialTheme.colorScheme.error
-    val background = MaterialTheme.colorScheme.background
 
-    val initial = remember { OrbStateMapping.spec(state) }
-    // One Animatable per visual parameter; LaunchedEffect retargets them
-    // together so state changes melt into each other instead of cutting.
-    val cyanW = remember { Animatable(initial.cyanWeight) }
-    val blueW = remember { Animatable(initial.blueWeight) }
-    val violetW = remember { Animatable(initial.violetWeight) }
-    val errorW = remember { Animatable(initial.errorWeight) }
-    val eyeH = remember { Animatable(initial.eyeHeight) }
-    val eyeW = remember { Animatable(initial.eyeWidth) }
-    val lookX = remember { Animatable(initial.lookX) }
-    val lookY = remember { Animatable(initial.lookY) }
-    val browRaise = remember { Animatable(initial.browRaise) }
-    val browAsym = remember { Animatable(initial.browAsymmetry) }
-    val mouthCurve = remember { Animatable(initial.mouthCurve) }
-    val mouthWave = remember { Animatable(initial.mouthWave) }
-    val mouthRound = remember { Animatable(initial.mouthRound) }
-    val glow = remember { Animatable(initial.glow) }
-    val particleCount = remember { Animatable(initial.particles.toFloat()) }
-    val breathScale = remember { Animatable(initial.breathScale) }
-    val baseScale = remember { Animatable(initial.baseScale) }
-    val mouthOpen = remember { Animatable(if (state == ShylyOrbState.SPEAKING) 1f else 0f) }
-
-    LaunchedEffect(state, reduced) {
-        val spec = OrbStateMapping.spec(state)
-        val targets = listOf(
-            cyanW to spec.cyanWeight, blueW to spec.blueWeight,
-            violetW to spec.violetWeight, errorW to spec.errorWeight,
-            eyeH to spec.eyeHeight, eyeW to spec.eyeWidth,
-            lookX to spec.lookX, lookY to spec.lookY,
-            browRaise to spec.browRaise, browAsym to spec.browAsymmetry,
-            mouthCurve to spec.mouthCurve, mouthWave to spec.mouthWave,
-            mouthRound to spec.mouthRound, glow to spec.glow,
-            particleCount to spec.particles.toFloat(),
-            breathScale to spec.breathScale, baseScale to spec.baseScale,
-            mouthOpen to if (state == ShylyOrbState.SPEAKING) 1f else 0f,
-        )
-        if (reduced) {
-            targets.forEach { (animatable, value) -> animatable.snapTo(value) }
+    // Pause ambient animation while the host is not resumed.
+    var active by remember { mutableStateOf(true) }
+    DisposableEffect(context) {
+        var ctx: android.content.Context? = context
+        var owner: LifecycleOwner? = null
+        while (ctx != null && owner == null) {
+            if (ctx is LifecycleOwner) owner = ctx
+            ctx = (ctx as? ContextWrapper)?.baseContext
+        }
+        if (owner == null) {
+            onDispose { }
         } else {
-            targets.map { (animatable, value) ->
-                launch { animatable.animateTo(value, ShylyTokens.Motion.orbSpring()) }
-            }.joinAll()
+            val observer = object : DefaultLifecycleObserver {
+                override fun onResume(owner: LifecycleOwner) { active = true }
+                override fun onPause(owner: LifecycleOwner) { active = false }
+            }
+            owner.lifecycle.addObserver(observer)
+            active = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            onDispose { owner.lifecycle.removeObserver(observer) }
         }
     }
 
-    // Ambient phases, driven manually so breathing rate can follow state.
-    val breath = remember { Animatable(0.5f) }
-    val orbit = remember { Animatable(0f) }
-    LaunchedEffect(reduced) {
-        if (reduced) {
-            breath.snapTo(0.5f)
-            orbit.snapTo(0f)
+    // Frame clock: phase accumulators, read only in draw.
+    val breathPhase = remember { Animatable(0f) }
+    val spinPhase = remember { Animatable(0.13f) }
+    val ripplePhase = remember { Animatable(0.3f) }
+    val sweepPhase = remember { Animatable(0.2f) }
+    LaunchedEffect(active, reducedMotion) {
+        if (!active || reducedMotion) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (true) {
+            val frame = withFrameMillis { it }
+            val dt = (frame - last).coerceIn(0L, 64L).toFloat()
+            last = frame
+            if (dt > 0f) {
+                breathPhase.snapTo((breathPhase.value + dt / ShylyTokens.Motion.breath) % 1f)
+                spinPhase.snapTo((spinPhase.value + dt / ShylyTokens.Motion.swirl) % 1f)
+                ripplePhase.snapTo((ripplePhase.value + dt / 1900f) % 1f)
+                sweepPhase.snapTo((sweepPhase.value + dt / ShylyTokens.Motion.sweep) % 1f)
+            }
+        }
+    }
+
+    // Blink: eyes open almost always, brief soft dips. Faster while
+    // thinking. Held open under reduced motion / while paused.
+    val blink = remember { Animatable(1f) }
+    LaunchedEffect(active, reducedMotion, emotion) {
+        if (!active || reducedMotion) {
+            blink.snapTo(1f)
             return@LaunchedEffect
         }
-        launch {
-            while (true) {
-                val period = (ShylyTokens.Motion.breathMs * breathScale.value)
-                    .toInt().coerceAtLeast(900)
-                breath.animateTo(1f, tween(period / 2, easing = FastOutSlowInEasing))
-                breath.animateTo(0f, tween(period / 2, easing = FastOutSlowInEasing))
-            }
-        }
-        launch {
-            while (true) {
-                orbit.snapTo(0f)
-                orbit.animateTo(1f, tween(14_000, easing = LinearEasing))
-            }
-        }
-    }
-
-    // Blinking: brief dips at state-appropriate intervals.
-    val blink = remember { Animatable(1f) }
-    LaunchedEffect(state, reduced) {
         blink.snapTo(1f)
-        if (reduced) return@LaunchedEffect
-        var cycle = 0
         while (true) {
-            val base = when (state) {
-                ShylyOrbState.THINKING, ShylyOrbState.PROCESSING -> 2_100L
-                ShylyOrbState.LISTENING -> 3_900L
-                ShylyOrbState.HAPPY -> 2_600L
-                else -> 3_400L
-            }
-            // Deterministic variation so blinks don't feel metronomic.
-            delay(base + (cycle * 613L) % 900L)
-            cycle++
-            blink.animateTo(0.06f, tween(ShylyTokens.Motion.blinkCloseMs))
-            delay(ShylyTokens.Motion.blinkHoldMs)
-            blink.animateTo(1f, tween(ShylyTokens.Motion.blinkOpenMs))
+            kotlinx.coroutines.delay(if (emotion == OrbEmotion.THINKING) 2100L else 3600L)
+            blink.animateTo(0.07f, tween(90))
+            kotlinx.coroutines.delay(110)
+            blink.animateTo(1f, tween(170))
         }
     }
 
-    // Smoothed real audio level; only listening/speaking consume it.
-    val level = remember { Animatable(0f) }
-    val audioResponsive =
-        state == ShylyOrbState.LISTENING || state == ShylyOrbState.SPEAKING
-    LaunchedEffect(audioLevel, audioResponsive) {
-        val target = if (audioResponsive) audioLevel.coerceIn(0f, 1f) else 0f
-        level.animateTo(target, ShylyTokens.Motion.levelSpring())
+    // Spring between visual parameter sets on state change.
+    var fromParams by remember { mutableStateOf(orbParamsFor(emotion.toVisualState())) }
+    var toParams by remember { mutableStateOf(fromParams) }
+    val transition = remember { Animatable(1f) }
+    LaunchedEffect(emotion, reducedMotion) {
+        val target = orbParamsFor(emotion.toVisualState())
+        if (target == toParams && transition.value >= 1f) return@LaunchedEffect
+        fromParams = lerpOrbParams(fromParams, toParams, transition.value.coerceIn(0f, 1f))
+        toParams = target
+        if (reducedMotion) {
+            fromParams = target
+            transition.snapTo(1f)
+        } else {
+            transition.snapTo(0f)
+            transition.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 240f))
+        }
     }
 
-    val particleMode = OrbStateMapping.spec(state).particleMode
-    val ringMode = OrbStateMapping.spec(state).ringMode
-    val glowCyan = tokens.colors.glowCyan
-    val glowBlue = tokens.colors.glowBlue
-    val glowViolet = tokens.colors.glowViolet
-    val dark = tokens.dark
+    // Smooth the raw mic/TTS level; read only in draw.
+    val levelState = animateFloatAsState(
+        targetValue = audioLevel.coerceIn(0f, 1f),
+        animationSpec = tween(90),
+        label = "orb audio level",
+    )
 
-    Box(
-        modifier
-            .size(200.dp)
-            .graphicsLayer {
-                // Read in the layer phase: breathing, squash, audio swell
-                // and the confused head-tilt never trigger recomposition.
-                val b = breath.value
-                val swell = 1f + level.value * if (reduced) 0.02f else 0.06f
-                val squash = (b - 0.5f) * if (reduced) 0f else 0.018f
-                scaleX = baseScale.value * swell * (1f + squash)
-                scaleY = baseScale.value * swell * (1f - squash)
-                translationY = (b - 0.5f) * size.height * 0.022f
-                rotationZ = browAsym.value * 3f
-                translationX = if (errorW.value > 0.5f && !reduced) {
-                    sin(orbit.value * (PI * 2).toFloat() * 6f) * size.width * 0.006f *
-                        errorW.value
-                } else {
-                    0f
-                }
-            }
-            .drawWithCache {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val radius = size.minDimension * 0.36f
-                val spherePath = Path().apply {
-                    addOval(
-                        androidx.compose.ui.geometry.Rect(
-                            center.x - radius, center.y - radius,
-                            center.x + radius, center.y + radius,
-                        ),
-                    )
-                }
-                onDrawBehind {
-                    // Weighted palette blend for this frame.
-                    val weights = floatArrayOf(
-                        cyanW.value, blueW.value, violetW.value, errorW.value,
-                    )
-                    val core = blendPalette(
-                        listOf(glowCyan, glowBlue, glowViolet, errorColor), weights,
-                    )
-                    val deep = lerp(core, if (dark) Color(0xFF0A1226) else Color(0xFF24306B), 0.55f)
-                    val light = lerp(core, Color.White, 0.55f)
-                    val frame = OrbFrame(
-                        center = center,
-                        radius = radius,
-                        core = core,
-                        deep = deep,
-                        light = light,
-                        cyan = glowCyan,
-                        violet = glowViolet,
-                        background = background,
-                        glow = glow.value,
-                        breath = breath.value,
-                        orbit = orbit.value,
-                        level = level.value,
-                        particleCount = particleCount.value.toInt()
-                            .coerceIn(0, OrbVisualSpec.MAX_ORB_PARTICLES),
-                        particleMode = particleMode,
-                        ringMode = ringMode,
-                        reduced = reduced,
-                        mini = radius < 30.dp.toPx(),
-                    )
-                    drawOrbSphere(frame, spherePath)
-                    drawOrbFace(
-                        frame = frame,
-                        eyeHeight = eyeH.value,
-                        eyeWidth = eyeW.value,
-                        lookX = lookX.value,
-                        lookY = lookY.value,
-                        browRaise = browRaise.value,
-                        browAsym = browAsym.value,
-                        mouthCurve = mouthCurve.value,
-                        mouthWave = mouthWave.value,
-                        mouthRound = mouthRound.value,
-                        mouthOpen = mouthOpen.value,
-                        blink = blink.value,
-                    )
-                }
-            },
+    Canvas(modifier.size(200.dp)) {
+        val params = lerpOrbParams(fromParams, toParams, transition.value.coerceIn(0f, 1f))
+        drawOrb(
+            params = params,
+            level = levelState.value,
+            breath = breathPhase.value,
+            spin = spinPhase.value,
+            ripple = ripplePhase.value,
+            sweep = sweepPhase.value,
+            blink = blink.value,
+            dark = dark,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------
+// Drawing. Everything scales from the radius; detail (particles, inner
+// arcs) drops out at brand-mark size so the mini orb stays clean.
+// ---------------------------------------------------------------------
+
+private fun DrawScope.drawOrb(
+    params: OrbVisualParams,
+    level: Float,
+    breath: Float,
+    spin: Float,
+    ripple: Float,
+    sweep: Float,
+    blink: Float,
+    dark: Boolean,
+) {
+    val detail = size.minDimension > 150f
+    val breathSin = sin(breath * 2f * PI.toFloat())
+    val audioEnergy = (params.listenRings + params.speakPulse).coerceIn(0f, 1f) * level
+    val scale = 1f + breathSin * 0.016f * params.breath + audioEnergy * 0.045f
+    val radius = size.minDimension * 0.355f * scale
+    val center = Offset(
+        size.width / 2f,
+        size.height / 2f + breathSin * radius * 0.022f * params.breath,
+    )
+    // Slight living squash, opposite phase to the breath scale.
+    val rx = radius * (1f + breathSin * 0.006f * params.breath)
+    val ry = radius * (1f - breathSin * 0.008f * params.breath)
+
+    val cyan = warm(ShylyTokens.AccentCyan, params)
+    val blue = warm(ShylyTokens.AccentBlue, params)
+    val violet = warm(ShylyTokens.AccentViolet, params)
+    val glowAlpha = if (dark) 1f else 0.55f
+
+    drawGroundShadow(center, radius, dark)
+    drawHalo(center, radius, params, cyan, blue, violet, breathSin, level, glowAlpha)
+    drawRings(center, radius, params, level, ripple, sweep, cyan, blue, violet)
+
+    // --- Sphere body -------------------------------------------------
+    val sphereBrush = Brush.radialGradient(
+        colorStops = arrayOf(
+            0.00f to dim(lerp(Color(0xFFC9F6FF), Color(0xFFFFE7C4), params.warmth), params),
+            0.30f to dim(lerp(cyan, blue, 0.45f), params),
+            0.58f to dim(lerp(blue, violet, 0.55f), params),
+            0.84f to dim(lerp(Color(0xFF232E6E), Color(0xFF54331C), params.warmth), params),
+            1.00f to dim(if (dark) Color(0xFF0A1030) else Color(0xFF27337C), params),
+        ),
+        center = Offset(center.x - rx * 0.34f, center.y - ry * 0.40f),
+        radius = radius * 1.45f,
+    )
+    drawOval(
+        brush = sphereBrush,
+        topLeft = Offset(center.x - rx, center.y - ry),
+        size = Size(rx * 2f, ry * 2f),
+    )
+
+    // --- Inner life, clipped to the sphere ---------------------------
+    val spherePath = Path().apply {
+        addOval(Rect(center.x - rx, center.y - ry, center.x + rx, center.y + ry))
+    }
+    clipPath(spherePath) {
+        drawInnerClouds(center, radius, params, spin, cyan, blue, violet, detail)
+        if (detail) drawSwirlArcs(center, radius, params, spin, cyan, violet)
+        // Core light pooling low in the sphere.
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(
+                    lerp(Color.White, ShylyTokens.AccentAmber, params.warmth)
+                        .copy(alpha = 0.30f * (1f - params.dim * 0.6f)),
+                    Color.Transparent,
+                ),
+                center = Offset(center.x, center.y + radius * 0.22f),
+                radius = radius * 0.78f,
+            ),
+            radius = radius * 0.78f,
+            center = Offset(center.x, center.y + radius * 0.22f),
+        )
+        if (detail) drawParticles(center, radius, params, spin, breath, cyan)
+        // Vignette: edges fall into deep glass.
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.52f to Color.Transparent,
+                    0.86f to Color.Black.copy(alpha = if (dark) 0.20f else 0.10f),
+                    1.00f to Color.Black.copy(alpha = if (dark) 0.42f else 0.24f),
+                ),
+                center = center,
+                radius = radius * 1.02f,
+            ),
+            radius = radius * 1.02f,
+            center = center,
+        )
+        // Bottom refraction + top inner reflection.
+        drawArc(
+            color = cyan.copy(alpha = 0.34f * (1f - params.dim * 0.5f)),
+            startAngle = 32f, sweepAngle = 116f, useCenter = false,
+            topLeft = Offset(center.x - rx * 0.88f, center.y - ry * 0.88f),
+            size = Size(rx * 1.76f, ry * 1.76f),
+            style = Stroke(width = radius * 0.045f, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = Color.White.copy(alpha = 0.16f),
+            startAngle = 198f, sweepAngle = 96f, useCenter = false,
+            topLeft = Offset(center.x - rx * 0.90f, center.y - ry * 0.90f),
+            size = Size(rx * 1.80f, ry * 1.80f),
+            style = Stroke(width = radius * 0.035f, cap = StrokeCap.Round),
+        )
+    }
+
+    // --- Glass surface: rim + speculars ------------------------------
+    drawOval(
+        brush = Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.70f),
+                cyan.copy(alpha = 0.38f),
+                violet.copy(alpha = 0.55f),
+                Color.White.copy(alpha = 0.22f),
+            ),
+            start = Offset(center.x - rx, center.y - ry),
+            end = Offset(center.x + rx, center.y + ry),
+        ),
+        topLeft = Offset(center.x - rx, center.y - ry),
+        size = Size(rx * 2f, ry * 2f),
+        style = Stroke(width = maxOf(1.2f, radius * 0.016f)),
+    )
+    drawCircle(
+        color = cyan.copy(alpha = 0.12f * glowAlpha),
+        radius = radius * 1.018f,
+        center = center,
+        style = Stroke(width = maxOf(1f, radius * 0.010f)),
+    )
+    drawSpecular(center, radius, violet, params)
+
+    // --- The eyes: the only facial feature ---------------------------
+    drawEyes(center, radius, params, level, blink, detail)
+}
+
+private fun warm(color: Color, params: OrbVisualParams): Color =
+    lerp(color, ShylyTokens.AccentAmber, params.warmth * 0.55f)
+
+private fun dim(color: Color, params: OrbVisualParams): Color =
+    lerp(color, Color(0xFF17110B), params.dim * 0.55f)
+
+private fun DrawScope.drawGroundShadow(center: Offset, radius: Float, dark: Boolean) {
+    val shadowCenter = Offset(center.x, center.y + radius * 1.22f)
+    drawOval(
+        brush = Brush.radialGradient(
+            listOf(
+                (if (dark) Color.Black else Color(0xFF35509E)).copy(alpha = if (dark) 0.34f else 0.16f),
+                Color.Transparent,
+            ),
+            center = shadowCenter,
+            radius = radius * 0.72f,
+        ),
+        topLeft = Offset(shadowCenter.x - radius * 0.72f, shadowCenter.y - radius * 0.13f),
+        size = Size(radius * 1.44f, radius * 0.26f),
     )
 }
 
-/** Everything one frame of the orb needs, resolved in the draw phase. */
-private data class OrbFrame(
-    val center: Offset,
-    val radius: Float,
-    val core: Color,
-    val deep: Color,
-    val light: Color,
-    val cyan: Color,
-    val violet: Color,
-    val background: Color,
-    val glow: Float,
-    val breath: Float,
-    val orbit: Float,
-    val level: Float,
-    val particleCount: Int,
-    val particleMode: OrbParticleMode,
-    val ringMode: OrbRingMode,
-    val reduced: Boolean,
-    val mini: Boolean,
-)
-
-private fun blendPalette(colors: List<Color>, weights: FloatArray): Color {
-    val total = weights.sum().coerceAtLeast(0.0001f)
-    var result = colors.first()
-    var accumulated = weights.first() / total
-    for (i in 1 until colors.size) {
-        val w = weights[i] / total
-        if (w <= 0f) continue
-        val next = accumulated + w
-        result = lerp(result, colors[i], w / next)
-        accumulated = next
-    }
-    return result
-}
-
-private fun DrawScope.drawOrbSphere(frame: OrbFrame, spherePath: Path) {
-    val center = frame.center
-    val radius = frame.radius
-    val glowAlpha = 0.16f + frame.glow * 0.22f + frame.level * 0.10f
-
-    // Ambient halo.
+private fun DrawScope.drawHalo(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    cyan: Color,
+    blue: Color,
+    violet: Color,
+    breathSin: Float,
+    level: Float,
+    glowAlpha: Float,
+) {
+    val pulse = 0.82f + 0.18f * breathSin * params.breath +
+        params.speakPulse * level * 0.35f
+    val strength = params.glow * pulse * glowAlpha * (1f - params.dim * 0.5f)
     drawCircle(
         brush = Brush.radialGradient(
             listOf(
-                frame.core.copy(alpha = glowAlpha),
-                frame.core.copy(alpha = glowAlpha * 0.35f),
+                blue.copy(alpha = 0.20f * strength),
+                violet.copy(alpha = 0.10f * strength),
                 Color.Transparent,
             ),
             center = center,
@@ -338,437 +360,375 @@ private fun DrawScope.drawOrbSphere(frame: OrbFrame, spherePath: Path) {
         radius = radius * 1.95f,
         center = center,
     )
-
-    // Grounding shadow so the sphere sits in the room, not on it.
-    drawOval(
-        brush = Brush.radialGradient(
-            listOf(Color.Black.copy(alpha = 0.18f), Color.Transparent),
-            center = Offset(center.x, center.y + radius * 1.32f),
-            radius = radius * 0.95f,
-        ),
-        topLeft = Offset(center.x - radius * 0.95f, center.y + radius * 1.18f),
-        size = Size(radius * 1.9f, radius * 0.34f),
-    )
-
-    // Glass body: light falls from the upper left.
     drawCircle(
         brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0f to frame.light.copy(alpha = 0.95f),
-                0.42f to frame.core.copy(alpha = 0.92f),
-                0.78f to lerp(frame.core, frame.deep, 0.55f).copy(alpha = 0.95f),
-                1f to frame.deep.copy(alpha = 0.97f),
-            ),
-            center = Offset(center.x - radius * 0.34f, center.y - radius * 0.38f),
-            radius = radius * 1.85f,
+            listOf(cyan.copy(alpha = 0.17f * strength), Color.Transparent),
+            center = Offset(center.x - radius * 0.18f, center.y - radius * 0.24f),
+            radius = radius * 1.45f,
         ),
-        radius = radius,
-        center = center,
+        radius = radius * 1.45f,
+        center = Offset(center.x - radius * 0.18f, center.y - radius * 0.24f),
     )
-
-    // Inner diffusion: slow cyan/violet clouds inside the glass.
-    val drift = if (frame.reduced) 0f else (frame.breath - 0.5f) * radius * 0.10f
-    clipPath(spherePath) {
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(frame.cyan.copy(alpha = 0.40f), Color.Transparent),
-                center = Offset(center.x + radius * 0.42f, center.y + radius * 0.38f + drift),
-                radius = radius * 1.05f,
-            ),
-            radius = radius * 1.05f,
-            center = Offset(center.x + radius * 0.42f, center.y + radius * 0.38f + drift),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(frame.violet.copy(alpha = 0.38f), Color.Transparent),
-                center = Offset(center.x - radius * 0.45f, center.y + radius * 0.30f - drift),
-                radius = radius * 1.0f,
-            ),
-            radius = radius * 1.0f,
-            center = Offset(center.x - radius * 0.45f, center.y + radius * 0.30f - drift),
-        )
-        // Particles live inside the glass for depth.
-        if (!frame.mini) drawParticles(frame)
-        // Bottom bounce light reflected from the surface below.
-        drawArc(
-            brush = Brush.radialGradient(
-                listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(center.x, center.y + radius * 1.05f),
-                radius = radius * 0.9f,
-            ),
-            startAngle = 25f,
-            sweepAngle = 130f,
-            useCenter = false,
-            topLeft = Offset(center.x - radius * 0.92f, center.y - radius * 0.92f),
-            size = Size(radius * 1.84f, radius * 1.84f),
-            style = Stroke(width = radius * 0.16f, cap = StrokeCap.Round),
-        )
-    }
-
-    // Rim light: bright upper-left, faint full edge.
-    drawCircle(
-        color = Color.White.copy(alpha = 0.30f),
-        radius = radius * 0.99f,
-        center = center,
-        style = Stroke(width = radius * 0.022f),
-    )
-    drawArc(
-        color = Color.White.copy(alpha = 0.75f),
-        startAngle = 150f,
-        sweepAngle = 105f,
-        useCenter = false,
-        topLeft = Offset(center.x - radius * 0.985f, center.y - radius * 0.985f),
-        size = Size(radius * 1.97f, radius * 1.97f),
-        style = Stroke(width = radius * 0.035f, cap = StrokeCap.Round),
-    )
-    drawArc(
-        color = frame.cyan.copy(alpha = 0.45f),
-        startAngle = -35f,
-        sweepAngle = 80f,
-        useCenter = false,
-        topLeft = Offset(center.x - radius * 0.985f, center.y - radius * 0.985f),
-        size = Size(radius * 1.97f, radius * 1.97f),
-        style = Stroke(width = radius * 0.028f, cap = StrokeCap.Round),
-    )
-
-    // Specular highlight + pinpoint sparkle.
-    val specCenter = Offset(center.x - radius * 0.36f, center.y - radius * 0.44f)
-    drawOval(
-        brush = Brush.radialGradient(
-            listOf(Color.White.copy(alpha = 0.85f), Color.White.copy(alpha = 0.18f), Color.Transparent),
-            center = specCenter,
-            radius = radius * 0.42f,
-        ),
-        topLeft = Offset(specCenter.x - radius * 0.30f, specCenter.y - radius * 0.20f),
-        size = Size(radius * 0.60f, radius * 0.40f),
-    )
-    if (!frame.mini) {
-        drawCircle(
-            color = Color.White.copy(alpha = 0.95f),
-            radius = radius * 0.045f,
-            center = Offset(center.x - radius * 0.44f, center.y - radius * 0.52f),
-        )
-    }
-
-    drawRing(frame)
 }
 
-/** Deterministic particle seeds (angle, orbit radius, speed, size, phase). */
-private data class ParticleSeed(
-    val angle: Float,
-    val orbit: Float,
-    val speed: Float,
-    val size: Float,
-    val phase: Float,
-)
-
-private val particleSeeds: List<ParticleSeed> = run {
-    val random = Random(42)
-    List(OrbVisualSpec.MAX_ORB_PARTICLES) {
-        ParticleSeed(
-            angle = random.nextFloat() * (PI * 2).toFloat(),
-            orbit = 0.18f + random.nextFloat() * 0.62f,
-            speed = 0.5f + random.nextFloat(),
-            size = 0.016f + random.nextFloat() * 0.030f,
-            phase = random.nextFloat(),
+private fun DrawScope.drawRings(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    level: Float,
+    ripple: Float,
+    sweep: Float,
+    cyan: Color,
+    blue: Color,
+    violet: Color,
+) {
+    // Listening: ripples expanding with the mic level.
+    if (params.listenRings > 0.01f) {
+        drawCircle(
+            color = cyan.copy(alpha = params.listenRings * (0.30f + level * 0.45f)),
+            radius = radius * (1.09f + level * 0.07f),
+            center = center,
+            style = Stroke(width = radius * (0.020f + level * 0.016f)),
         )
-    }
-}
-
-private fun DrawScope.drawParticles(frame: OrbFrame) {
-    if (frame.particleMode == OrbParticleMode.NONE || frame.particleCount == 0) return
-    val center = frame.center
-    val radius = frame.radius
-    val t = if (frame.reduced) 0f else frame.orbit
-    for (i in 0 until frame.particleCount) {
-        val seed = particleSeeds[i]
-        val pos: Offset
-        val alpha: Float
-        when (frame.particleMode) {
-            OrbParticleMode.ORBIT -> {
-                val angle = seed.angle + t * (PI * 2).toFloat() * seed.speed
-                pos = Offset(
-                    center.x + cos(angle) * radius * seed.orbit,
-                    center.y + sin(angle) * radius * seed.orbit * 0.82f,
-                )
-                alpha = 0.35f + 0.45f * (0.5f + 0.5f * sin(angle * 2f + seed.phase * 6f))
-            }
-            OrbParticleMode.RISE -> {
-                val rise = (seed.phase + t * seed.speed * 0.7f) % 1f
-                pos = Offset(
-                    center.x + (seed.orbit - 0.5f) * radius * 1.3f +
-                        sin((rise + seed.phase) * 9f) * radius * 0.05f,
-                    center.y + radius * 0.75f - rise * radius * 1.6f,
-                )
-                alpha = 0.75f * (1f - rise) * (0.4f + 0.6f * rise * 2f).coerceAtMost(1f)
-            }
-            OrbParticleMode.SPARKLE -> {
-                val twinkle = 0.5f + 0.5f * sin((t * seed.speed * 4f + seed.phase) * (PI * 2).toFloat())
-                pos = Offset(
-                    center.x + cos(seed.angle) * radius * seed.orbit,
-                    center.y + sin(seed.angle) * radius * seed.orbit * 0.85f,
-                )
-                alpha = 0.15f + 0.65f * twinkle
-            }
-            else -> { // DRIFT
-                val sway = sin((t * seed.speed + seed.phase) * (PI * 2).toFloat())
-                pos = Offset(
-                    center.x + cos(seed.angle) * radius * seed.orbit + sway * radius * 0.04f,
-                    center.y + sin(seed.angle) * radius * seed.orbit * 0.85f +
-                        (frame.breath - 0.5f) * radius * 0.06f,
-                )
-                alpha = 0.28f + 0.30f * (0.5f + 0.5f * sway)
-            }
+        for (i in 0 until 3) {
+            val phase = (ripple + i / 3f) % 1f
+            drawCircle(
+                color = cyan.copy(
+                    alpha = params.listenRings * (1f - phase) * (0.16f + level * 0.34f),
+                ),
+                radius = radius * (1.12f + phase * 0.44f + level * 0.08f),
+                center = center,
+                style = Stroke(width = radius * 0.016f),
+            )
         }
+    }
+    // Speaking: one soft pulse ring riding the voice level.
+    if (params.speakPulse > 0.01f) {
         drawCircle(
-            color = Color.White.copy(alpha = alpha.coerceIn(0f, 0.9f)),
-            radius = radius * seed.size * (1f + frame.level * 0.4f),
+            color = cyan.copy(alpha = params.speakPulse * (0.14f + level * 0.50f)),
+            radius = radius * (1.08f + level * 0.15f),
+            center = center,
+            style = Stroke(width = radius * (0.018f + level * 0.026f)),
+        )
+        drawCircle(
+            color = violet.copy(alpha = params.speakPulse * (0.08f + level * 0.22f)),
+            radius = radius * (1.18f + level * 0.20f),
+            center = center,
+            style = Stroke(width = radius * 0.013f),
+        )
+    }
+    // Processing: a bright arc sweeping a faint track, head glowing.
+    if (params.sweepRing > 0.01f) {
+        val ringRadius = radius * 1.14f
+        drawCircle(
+            color = blue.copy(alpha = 0.16f * params.sweepRing),
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = radius * 0.016f),
+        )
+        val start = sweep * 360f - 90f
+        drawArc(
+            brush = Brush.sweepGradient(
+                listOf(cyan, blue, violet, cyan),
+                center = center,
+            ),
+            startAngle = start,
+            sweepAngle = 108f,
+            useCenter = false,
+            topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
+            size = Size(ringRadius * 2f, ringRadius * 2f),
+            style = Stroke(width = radius * 0.036f, cap = StrokeCap.Round),
+            alpha = 0.92f * params.sweepRing,
+        )
+        val headAngle = (start + 108f) * PI.toFloat() / 180f
+        val head = Offset(
+            center.x + cos(headAngle) * ringRadius,
+            center.y + sin(headAngle) * ringRadius,
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(Color.White.copy(alpha = 0.85f * params.sweepRing), Color.Transparent),
+                center = head,
+                radius = radius * 0.11f,
+            ),
+            radius = radius * 0.11f,
+            center = head,
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.95f * params.sweepRing),
+            radius = radius * 0.034f,
+            center = head,
+        )
+    }
+}
+
+private fun DrawScope.drawInnerClouds(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    spin: Float,
+    cyan: Color,
+    blue: Color,
+    violet: Color,
+    detail: Boolean,
+) {
+    // Slow orbiting light clouds: the "living" depth inside the glass.
+    // (orbit factor, blob factor, speed, phase offset, colour index)
+    val clouds = listOf(
+        floatArrayOf(0.34f, 0.58f, 1.0f, 0.0f, 0f),
+        floatArrayOf(0.48f, 0.50f, -0.7f, 2.1f, 2f),
+        floatArrayOf(0.22f, 0.44f, 1.5f, 4.2f, 1f),
+        floatArrayOf(0.56f, 0.40f, 0.55f, 1.2f, 0f),
+        floatArrayOf(0.40f, 0.36f, -1.2f, 5.3f, 3f),
+        floatArrayOf(0.62f, 0.34f, 0.8f, 3.4f, 2f),
+    )
+    val colors = listOf(cyan, blue, violet, Color.White)
+    val energy = (0.38f + 0.62f * params.swirl) * (1f - params.dim * 0.55f)
+    val count = if (detail) clouds.size else 4
+    for (i in 0 until count) {
+        val c = clouds[i]
+        val angle = spin * 2f * PI.toFloat() * c[2] + c[3]
+        val pos = Offset(
+            center.x + cos(angle) * radius * c[0],
+            center.y + sin(angle) * radius * c[0] * 0.84f,
+        )
+        val blobRadius = radius * c[1]
+        val baseAlpha = if (c[4] == 3f) 0.16f else 0.30f
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(
+                    colors[c[4].toInt()].copy(alpha = baseAlpha * energy),
+                    Color.Transparent,
+                ),
+                center = pos,
+                radius = blobRadius,
+            ),
+            radius = blobRadius,
             center = pos,
         )
     }
 }
 
-private fun DrawScope.drawRing(frame: OrbFrame) {
-    val center = frame.center
-    val radius = frame.radius
-    when (frame.ringMode) {
-        OrbRingMode.NONE -> Unit
-        OrbRingMode.PULSE -> {
-            val ringRadius = radius * (1.13f + frame.level * 0.17f)
-            drawCircle(
-                color = frame.cyan.copy(alpha = 0.45f + frame.level * 0.40f),
-                radius = ringRadius,
-                center = center,
-                style = Stroke(width = radius * 0.035f),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.20f + frame.level * 0.20f),
-                radius = ringRadius * 1.10f,
-                center = center,
-                style = Stroke(width = radius * 0.016f),
-            )
-        }
-        OrbRingMode.ARC -> {
-            val start = if (frame.reduced) -90f else frame.orbit * 720f
-            drawCircle(
-                color = Color.White.copy(alpha = 0.16f),
-                radius = radius * 1.14f,
-                center = center,
-                style = Stroke(width = radius * 0.018f),
-            )
-            drawArc(
-                brush = Brush.sweepGradient(
-                    listOf(Color.Transparent, frame.cyan, Color.White),
-                    center = center,
+private fun DrawScope.drawSwirlArcs(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    spin: Float,
+    cyan: Color,
+    violet: Color,
+) {
+    val alpha = (0.05f + 0.15f * params.swirl) * (1f - params.dim * 0.5f)
+    val arcs = listOf(
+        Triple(0.70f, 1.0f, cyan),
+        Triple(0.54f, -1.4f, violet),
+        Triple(0.82f, 0.6f, cyan),
+    )
+    arcs.forEachIndexed { index, (orbit, speed, color) ->
+        drawArc(
+            color = color.copy(alpha = alpha),
+            startAngle = spin * 360f * speed + index * 130f,
+            sweepAngle = 105f + params.swirl * 55f,
+            useCenter = false,
+            topLeft = Offset(center.x - radius * orbit, center.y - radius * orbit * 0.88f),
+            size = Size(radius * orbit * 2f, radius * orbit * 1.76f),
+            style = Stroke(width = radius * 0.085f, cap = StrokeCap.Round),
+        )
+    }
+}
+
+private fun DrawScope.drawParticles(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    spin: Float,
+    breath: Float,
+    cyan: Color,
+) {
+    if (params.particles < 0.04f) return
+    val count = 14 // hard cap: gentle, never noisy, cheap to draw
+    for (i in 0 until count) {
+        val seedA = fract(sin(i * 12.9898f) * 43758.5453f)
+        val seedB = fract(sin(i * 78.233f) * 12543.123f)
+        val direction = if (i % 2 == 0) 1f else -0.7f
+        val angle = seedA * 2f * PI.toFloat() +
+            spin * 2f * PI.toFloat() * (0.22f + seedB * 0.45f) * direction
+        val orbit = radius * (0.24f + seedB * 0.60f)
+        val pos = Offset(
+            center.x + cos(angle) * orbit,
+            center.y + sin(angle) * orbit * 0.86f,
+        )
+        val twinkle = 0.5f + 0.5f * sin(breath * 4f * PI.toFloat() + i * 1.7f)
+        drawCircle(
+            color = (if (i % 3 == 0) Color.White else cyan)
+                .copy(alpha = params.particles * (0.14f + 0.42f * twinkle)),
+            radius = radius * (0.011f + seedA * 0.018f),
+            center = pos,
+        )
+    }
+}
+
+private fun fract(value: Float): Float = value - kotlin.math.floor(value)
+
+private fun DrawScope.drawSpecular(
+    center: Offset,
+    radius: Float,
+    violet: Color,
+    params: OrbVisualParams,
+) {
+    // Main window-light reflection, upper-left.
+    val specCenter = Offset(center.x - radius * 0.37f, center.y - radius * 0.46f)
+    rotate(degrees = -28f, pivot = specCenter) {
+        drawOval(
+            brush = Brush.radialGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.72f * (1f - params.dim * 0.45f)),
+                    Color.White.copy(alpha = 0.14f),
+                    Color.Transparent,
                 ),
-                startAngle = start,
-                sweepAngle = 130f,
-                useCenter = false,
-                topLeft = Offset(center.x - radius * 1.14f, center.y - radius * 1.14f),
-                size = Size(radius * 2.28f, radius * 2.28f),
-                style = Stroke(width = radius * 0.042f, cap = StrokeCap.Round),
-            )
-        }
-        OrbRingMode.DOUBLE -> {
-            val ringRadius = radius * (1.12f + frame.level * 0.10f)
-            drawCircle(
-                color = frame.core.copy(alpha = 0.35f + frame.level * 0.35f),
-                radius = ringRadius,
-                center = center,
-                style = Stroke(width = radius * 0.028f),
-            )
-            // Voice dots along the lower arc, sized by the real level.
-            if (!frame.mini) {
-                val dots = 9
-                for (i in 0 until dots) {
-                    val fraction = i.toFloat() / (dots - 1)
-                    val angle = (35f + fraction * 110f) * (PI / 180f).toFloat()
-                    val wave = sin(fraction * PI.toFloat())
-                    val dotRadius = radius * (0.018f + frame.level * 0.045f * wave)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.35f + frame.level * 0.55f * wave),
-                        radius = dotRadius,
-                        center = Offset(
-                            center.x + cos(angle) * ringRadius * 1.07f,
-                            center.y + sin(angle) * ringRadius * 1.07f,
+                center = specCenter,
+                radius = radius * 0.30f,
+            ),
+            topLeft = Offset(specCenter.x - radius * 0.30f, specCenter.y - radius * 0.17f),
+            size = Size(radius * 0.60f, radius * 0.34f),
+        )
+    }
+    drawCircle(
+        color = Color.White.copy(alpha = 0.92f * (1f - params.dim * 0.4f)),
+        radius = radius * 0.042f,
+        center = Offset(center.x - radius * 0.44f, center.y - radius * 0.54f),
+    )
+    // Faint counter-reflection, lower-right.
+    val counter = Offset(center.x + radius * 0.50f, center.y + radius * 0.40f)
+    rotate(degrees = -32f, pivot = counter) {
+        drawOval(
+            brush = Brush.radialGradient(
+                listOf(violet.copy(alpha = 0.30f), Color.Transparent),
+                center = counter,
+                radius = radius * 0.22f,
+            ),
+            topLeft = Offset(counter.x - radius * 0.22f, counter.y - radius * 0.11f),
+            size = Size(radius * 0.44f, radius * 0.22f),
+        )
+    }
+}
+
+/**
+ * Two soft glowing eyes — the orb's only facial feature. Capsules at
+ * rest, curved arcs when happy, tilted when concerned, uneven when
+ * confused; warmth and dimming carry concerned/error. Crossfaded by
+ * [OrbVisualParams.eyeCurve] so expressions morph.
+ */
+private fun DrawScope.drawEyes(
+    center: Offset,
+    radius: Float,
+    params: OrbVisualParams,
+    level: Float,
+    blink: Float,
+    detail: Boolean,
+) {
+    val miniBoost = if (detail) 1f else 1.28f
+    val eyeDx = radius * 0.335f
+    val baseY = center.y - radius * 0.045f + (params.eyeDy + params.lookY) * radius
+    val lookX = params.lookX * radius
+    val speakLift = 1f + params.speakPulse * level * 0.10f
+    val eyeW = radius * 0.155f * params.eyeWidth * miniBoost
+    val eyeH = radius * 0.345f * params.eyeHeight * speakLift * miniBoost
+    val eyeTint = lerp(Color(0xFFDFF8FF), Color(0xFFFFE2B8), params.warmth)
+    val glowColor = lerp(ShylyTokens.AccentCyan, ShylyTokens.AccentAmber, params.warmth)
+
+    fun drawEye(eyeCenter: Offset, tilt: Float, heightFactor: Float, widthFactor: Float) {
+        val w = eyeW * widthFactor
+        val h = eyeH * heightFactor
+        val capsuleAlpha = (1f - params.eyeCurve) * params.eyeGlow
+        val arcAlpha = params.eyeCurve * params.eyeGlow
+
+        // Soft glow behind the eye.
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(
+                    glowColor.copy(alpha = 0.34f * params.eyeGlow),
+                    Color.Transparent,
+                ),
+                center = eyeCenter,
+                radius = w * 2.3f,
+            ),
+            radius = w * 2.3f,
+            center = eyeCenter,
+        )
+
+        if (capsuleAlpha > 0.01f) {
+            val blinkedH = h * (1f - params.eyeCurve * 0.45f) *
+                blink.coerceIn(0.07f, 1f)
+            rotate(degrees = tilt, pivot = eyeCenter) {
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = capsuleAlpha),
+                            eyeTint.copy(alpha = capsuleAlpha),
                         ),
-                    )
-                }
+                        startY = eyeCenter.y - blinkedH / 2f,
+                        endY = eyeCenter.y + blinkedH / 2f,
+                    ),
+                    topLeft = Offset(eyeCenter.x - w / 2f, eyeCenter.y - blinkedH / 2f),
+                    size = Size(w, blinkedH),
+                    cornerRadius = CornerRadius(w / 2f, blinkedH / 2f),
+                )
+                // Bright core, slightly high: light inside the eye.
+                val coreH = blinkedH * 0.70f
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.85f * capsuleAlpha),
+                    topLeft = Offset(eyeCenter.x - w * 0.22f, eyeCenter.y - coreH / 2f - blinkedH * 0.06f),
+                    size = Size(w * 0.44f, coreH),
+                    cornerRadius = CornerRadius(w * 0.22f, coreH / 2f),
+                )
             }
         }
-    }
-}
 
-private fun DrawScope.drawOrbFace(
-    frame: OrbFrame,
-    eyeHeight: Float,
-    eyeWidth: Float,
-    lookX: Float,
-    lookY: Float,
-    browRaise: Float,
-    browAsym: Float,
-    mouthCurve: Float,
-    mouthWave: Float,
-    mouthRound: Float,
-    mouthOpen: Float,
-    blink: Float,
-) {
-    val center = frame.center
-    val radius = frame.radius
-    val eyeColor = Color.White.copy(alpha = 0.97f)
-    val eyeY = center.y - radius * 0.10f
-    val eyeDx = radius * 0.34f
-    val eyeW = radius * 0.155f * eyeWidth
-    val eyeH = (radius * 0.30f * eyeHeight * blink.coerceIn(0.05f, 1f))
-        .coerceAtLeast(radius * 0.018f)
-    val gazeX = lookX * radius
-    val gazeY = lookY * radius
-
-    fun drawEye(eyeCenter: Offset, tilt: Float, lift: Float) {
-        rotate(degrees = tilt, pivot = eyeCenter) {
-            drawRoundRect(
-                color = eyeColor,
-                topLeft = Offset(
-                    eyeCenter.x - eyeW / 2f + gazeX,
-                    eyeCenter.y - eyeH / 2f + gazeY - lift,
+        if (arcAlpha > 0.01f) {
+            // Happy: a curved smiling arc, gently breathing with blink.
+            val arcW = w * 2.05f
+            val arcH = h * 0.52f * (0.55f + 0.45f * blink.coerceIn(0.07f, 1f))
+            val path = Path().apply {
+                moveTo(eyeCenter.x - arcW / 2f, eyeCenter.y + arcH * 0.32f)
+                quadraticBezierTo(
+                    eyeCenter.x, eyeCenter.y - arcH,
+                    eyeCenter.x + arcW / 2f, eyeCenter.y + arcH * 0.32f,
+                )
+            }
+            drawPath(
+                path,
+                color = glowColor.copy(alpha = 0.28f * arcAlpha),
+                style = Stroke(width = w * 1.45f, cap = StrokeCap.Round),
+            )
+            drawPath(
+                path,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = arcAlpha), eyeTint.copy(alpha = arcAlpha)),
+                    startY = eyeCenter.y - arcH,
+                    endY = eyeCenter.y + arcH * 0.4f,
                 ),
-                size = Size(eyeW, eyeH),
-                cornerRadius = CornerRadius(eyeW / 2f, eyeH / 2f),
-            )
-        }
-        if (!frame.mini && blink > 0.35f) {
-            // Pupil + catchlight, following the gaze a little further.
-            val pupil = Offset(
-                eyeCenter.x + gazeX * 1.7f,
-                eyeCenter.y + gazeY * 1.5f - lift - eyeH * 0.10f,
-            )
-            drawCircle(
-                color = Color(0xFF141C33).copy(alpha = 0.88f),
-                radius = eyeW * 0.20f,
-                center = pupil,
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.95f),
-                radius = eyeW * 0.07f,
-                center = Offset(pupil.x - eyeW * 0.06f, pupil.y - eyeW * 0.07f),
+                style = Stroke(width = w * 0.62f, cap = StrokeCap.Round),
             )
         }
     }
 
-    // Confusion lifts and tilts one eye; concern tilts both inward.
-    val leftLift = browAsym * radius * 0.045f
-    val leftTilt = -browAsym * 8f + browRaise.coerceAtLeast(0f) * 7f
-    val rightTilt = browAsym * 3f - browRaise.coerceAtLeast(0f) * 7f
-    drawEye(Offset(center.x - eyeDx, eyeY), leftTilt, leftLift)
-    drawEye(Offset(center.x + eyeDx, eyeY), rightTilt, 0f)
-
-    if (!frame.mini) {
-        drawBrows(frame, eyeY, eyeDx, browRaise, browAsym)
-        drawMouth(frame, mouthCurve, mouthWave, mouthRound, mouthOpen)
-    }
-}
-
-private fun DrawScope.drawBrows(
-    frame: OrbFrame,
-    eyeY: Float,
-    eyeDx: Float,
-    browRaise: Float,
-    browAsym: Float,
-) {
-    val strength = maxOf(kotlin.math.abs(browRaise), browAsym)
-    if (strength < 0.06f) return
-    val center = frame.center
-    val radius = frame.radius
-    val browY = eyeY - radius * 0.34f
-    val color = Color.White.copy(alpha = 0.85f * strength.coerceAtMost(1f))
-    val innerLift = browRaise * radius * 0.075f
-    val leftLift = browAsym * radius * 0.09f
-    val path = Path().apply {
-        // Left brow: inner end rises with concern, whole brow with confusion.
-        moveTo(center.x - eyeDx - radius * 0.15f, browY + radius * 0.02f - leftLift)
-        quadraticBezierTo(
-            center.x - eyeDx, browY - radius * 0.055f - leftLift,
-            center.x - eyeDx + radius * 0.15f, browY + radius * 0.02f - innerLift - leftLift * 0.4f,
-        )
-        moveTo(center.x + eyeDx + radius * 0.15f, browY + radius * 0.02f)
-        quadraticBezierTo(
-            center.x + eyeDx, browY - radius * 0.055f,
-            center.x + eyeDx - radius * 0.15f, browY + radius * 0.02f - innerLift,
-        )
-    }
-    drawPath(path, color, style = Stroke(width = radius * 0.05f, cap = StrokeCap.Round))
-}
-
-private fun DrawScope.drawMouth(
-    frame: OrbFrame,
-    mouthCurve: Float,
-    mouthWave: Float,
-    mouthRound: Float,
-    mouthOpen: Float,
-) {
-    val center = frame.center
-    val radius = frame.radius
-    val mouthY = center.y + radius * 0.32f
-    val color = Color.White.copy(alpha = 0.95f)
-
-    // Speaking mouth opens with the real TTS level.
-    if (mouthOpen > 0.03f) {
-        val open = radius * (0.05f + frame.level * 0.24f) * mouthOpen
-        val width = radius * 0.30f
-        drawRoundRect(
-            color = color.copy(alpha = 0.95f * mouthOpen),
-            topLeft = Offset(center.x - width / 2f, mouthY - open / 2f),
-            size = Size(width, open.coerceAtLeast(radius * 0.03f)),
-            cornerRadius = CornerRadius(width / 2f, open / 2f),
-        )
-    }
-
-    // Round "o" for error.
-    if (mouthRound > 0.03f) {
-        drawCircle(
-            color = color.copy(alpha = 0.95f * mouthRound),
-            radius = radius * 0.075f * mouthRound,
-            center = Offset(center.x, mouthY),
-            style = Stroke(width = radius * 0.05f),
-        )
-    }
-
-    val curveAlpha = (1f - mouthOpen) * (1f - mouthRound)
-    if (curveAlpha <= 0.03f) return
-    val halfWidth = radius * (0.14f + 0.10f * kotlin.math.abs(mouthCurve))
-    val controlY = mouthY + mouthCurve * radius * 0.26f
-    val waveAmp = mouthWave * radius * 0.085f
-    val path = Path().apply {
-        moveTo(center.x - halfWidth, mouthY - mouthCurve * radius * 0.03f)
-        quadraticBezierTo(
-            center.x - halfWidth * 0.5f, controlY - waveAmp,
-            center.x, mouthY + mouthCurve * radius * 0.13f,
-        )
-        quadraticBezierTo(
-            center.x + halfWidth * 0.5f, controlY + waveAmp,
-            center.x + halfWidth, mouthY - mouthCurve * radius * 0.03f,
-        )
-    }
-    drawPath(
-        path,
-        color.copy(alpha = 0.95f * curveAlpha),
-        style = Stroke(width = radius * 0.062f, cap = StrokeCap.Round),
+    val uneven = params.uneven
+    drawEye(
+        eyeCenter = Offset(
+            center.x - eyeDx + lookX,
+            baseY - radius * 0.045f * uneven,
+        ),
+        tilt = params.tiltLeft,
+        heightFactor = 1f + 0.16f * uneven,
+        widthFactor = 1f,
     )
-}
-
-/** Human-readable status line for the current orb emotion. */
-internal fun orbStatusText(emotion: OrbEmotion): String =
-    orbStatusText(OrbStateMapping.fromEmotion(emotion))
-
-internal fun orbStatusText(state: ShylyOrbState): String = when (state) {
-    ShylyOrbState.IDLE -> "Ready when you are"
-    ShylyOrbState.LISTENING -> "Listening…"
-    ShylyOrbState.THINKING -> "Thinking through your question"
-    ShylyOrbState.PROCESSING -> "Working on that"
-    ShylyOrbState.ACTING -> "Working on it"
-    ShylyOrbState.SPEAKING -> "Speaking"
-    ShylyOrbState.HAPPY -> "Happy to help"
-    ShylyOrbState.CONCERNED -> "I'm sorry about that"
-    ShylyOrbState.CONFUSED -> "Let me make sure I understood"
-    ShylyOrbState.ERROR -> "Something interrupted that"
+    drawEye(
+        eyeCenter = Offset(
+            center.x + eyeDx + lookX,
+            baseY + radius * 0.032f * uneven,
+        ),
+        tilt = params.tiltRight,
+        heightFactor = 1f - 0.30f * uneven,
+        widthFactor = 1f - 0.14f * uneven,
+    )
 }
