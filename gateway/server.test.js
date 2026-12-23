@@ -499,6 +499,15 @@ test('upstream rate limit and timeout keep their own status and code', async t =
   assert.ok(Date.now() - started < 2000);
 });
 
+test('upstream 402 payment required keeps its own status and code', async t => {
+  const broke = await startUpstream(t, res => res.writeHead(402).end());
+  const port = await startGateway(t, broke);
+  const result = await request(port, { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(result.status, 402);
+  assert.equal(result.lines[0].code, 'upstream_payment_required');
+  assert.match(result.lines[0].message, /balance or credits/);
+});
+
 test('an upstream stream with no reply text is an empty-reply error, not done', async t => {
   const url = await startUpstream(t, res => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });

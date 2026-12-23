@@ -459,6 +459,9 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
           res.setHeader('Retry-After', String(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 3600 ? retryAfter : 60));
           throw new Failure(429, 'Too many requests.', 'rate_limited');
         }
+        if (upstream.status === 402) {
+          throw new Failure(402, 'The AI provider balance or credits are finished.', 'upstream_payment_required');
+        }
         throw upstreamFailure();
       }
       const collector = tools ? createToolCallCollector(new Set(tools.map(t => t.function.name))) : null;

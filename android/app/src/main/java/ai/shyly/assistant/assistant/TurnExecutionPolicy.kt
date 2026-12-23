@@ -21,6 +21,8 @@ internal enum class GatewayErrorKind {
     TIMEOUT,
     /** 429 from the gateway or its upstream provider. */
     RATE_LIMITED,
+    /** 402 from the upstream provider: balance/credits/plan exhausted. */
+    PROVIDER_BALANCE,
     /** Gateway 5xx or upstream failure: temporary, server-side. */
     SERVICE_UNAVAILABLE,
     /** The service answered but produced no reply text. */
@@ -118,6 +120,12 @@ internal object TurnExecutionPolicy {
             hint = retryAfterSeconds?.takeIf { it in 1..3600 }
                 ?.let { "Wait about $it seconds before retrying." } ?: "",
         )
+        code == 402 || errorCode == "upstream_payment_required" -> GatewayFailure(
+            GatewayErrorKind.PROVIDER_BALANCE,
+            "The AI provider balance or credits are finished.",
+            hint = "Top up the provider account, then send again.",
+            retryable = false,
+        )
         code == 408 || code == 504 || errorCode == "upstream_timeout" -> GatewayFailure(
             GatewayErrorKind.TIMEOUT,
             if (code == 408) CONNECTION_TIMED_OUT_MESSAGE
@@ -209,6 +217,7 @@ internal object TurnExecutionPolicy {
                 GatewayErrorKind.SERVICE_UNAVAILABLE, raw.take(200),
             )
             raw == "Too many requests." -> httpFailure(429)
+            raw == "The AI provider balance or credits are finished." -> httpFailure(402)
             raw == "Authentication required." || raw == "Valid Firebase sign-in required." ->
                 httpFailure(401)
             raw == "The model returned an invalid tool call." -> GatewayFailure(

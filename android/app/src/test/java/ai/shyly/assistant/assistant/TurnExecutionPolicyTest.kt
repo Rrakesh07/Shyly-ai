@@ -165,6 +165,12 @@ class TurnExecutionPolicyTest {
         assertTrue(limited.retryable)
         assertTrue(limited.displayMessage.contains("17 seconds"))
 
+        val noBalance = TurnExecutionPolicy.httpFailure(402, "upstream_payment_required")
+        assertEquals(GatewayErrorKind.PROVIDER_BALANCE, noBalance.kind)
+        assertFalse(noBalance.retryable)
+        assertTrue(noBalance.displayMessage.contains("balance"))
+        assertTrue(noBalance.hint.contains("Top up"))
+
         val upstreamTimeout = TurnExecutionPolicy.httpFailure(504, "upstream_timeout")
         assertEquals(GatewayErrorKind.TIMEOUT, upstreamTimeout.kind)
         assertTrue(upstreamTimeout.retryable)
