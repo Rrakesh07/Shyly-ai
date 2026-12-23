@@ -1,11 +1,36 @@
 package ai.shyly.assistant.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 
+/**
+ * Migrated to the 2.0.0 token API. The old ShylyTokens.lightColors /
+ * darkColors / colorScheme / typography / Ambient API was removed in the
+ * rewrite; colour schemes are private to ShylyTheme, so contrast is
+ * asserted on the accessible palette pairs that feed them.
+ */
 class ShylyTokensTest {
+
+    private fun luminance(c: Color): Double {
+        fun channel(v: Float): Double {
+            val x = v.toDouble()
+            return if (x <= 0.03928) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * channel(c.red) + 0.7152 * channel(c.green) +
+            0.0722 * channel(c.blue)
+    }
+
+    private fun contrastRatio(fg: Color, bg: Color): Double {
+        val l1 = luminance(fg)
+        val l2 = luminance(bg)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
 
     private fun assertContrast(
         label: String,
@@ -13,153 +38,90 @@ class ShylyTokensTest {
         background: Color,
         minimum: Double = 4.5,
     ) {
-        val ratio = ShylyTokens.contrastRatio(foreground, background)
+        val ratio = contrastRatio(foreground, background)
         assertTrue("$label contrast $ratio < $minimum", ratio >= minimum)
     }
 
     @Test
+    fun brandAccentsAndBackgroundsMatchMasterPrompt() {
+        assertEquals(Color(0xFF35E0FF), ShylyTokens.AccentCyan)
+        assertEquals(Color(0xFF3D7BFF), ShylyTokens.AccentBlue)
+        assertEquals(Color(0xFF8B5CFF), ShylyTokens.AccentViolet)
+        assertEquals(Color(0xFF070A14), ShylyTokens.DarkBackground)
+        assertEquals(Color(0xFFF4F6FB), ShylyTokens.LightBackground)
+    }
+
+    @Test
     fun lightTextPairsMeetWcagAa() {
-        val c = ShylyTokens.lightColors
-        assertContrast("onSurface/surface", c.onSurface, c.surface)
-        assertContrast("onBackground/background", c.onBackground, c.background)
-        assertContrast("onSurfaceVariant/surface", c.onSurfaceVariant, c.surface)
-        assertContrast("onSurfaceVariant/surfaceVariant", c.onSurfaceVariant, c.surfaceVariant)
-        assertContrast("onPrimary/primary", c.onPrimary, c.primary)
-        assertContrast("primary/background", c.primary, c.background)
-        assertContrast("onPrimaryContainer/primaryContainer", c.onPrimaryContainer, c.primaryContainer)
-        assertContrast("onSecondary/secondary", c.onSecondary, c.secondary)
-        assertContrast("secondary/background", c.secondary, c.background)
-        assertContrast("onSecondaryContainer/secondaryContainer", c.onSecondaryContainer, c.secondaryContainer)
-        assertContrast("onTertiary/tertiary", c.onTertiary, c.tertiary)
-        assertContrast("tertiary/background", c.tertiary, c.background)
-        assertContrast("onTertiaryContainer/tertiaryContainer", c.onTertiaryContainer, c.tertiaryContainer)
-        assertContrast("onError/error", c.onError, c.error)
-        assertContrast("error/background", c.error, c.background)
-        assertContrast("onErrorContainer/errorContainer", c.onErrorContainer, c.errorContainer)
-        assertContrast("inverseOnSurface/inverseSurface", c.inverseOnSurface, c.inverseSurface)
+        assertContrast("onSurface/surface", ShylyPalette.LightOnSurface, ShylyPalette.LightSurface)
+        assertContrast("onSurface/background", ShylyPalette.LightOnSurface, ShylyPalette.LightBackground)
+        assertContrast(
+            "onSurfaceVariant/surfaceVariant",
+            ShylyPalette.LightOnSurfaceVariant, ShylyPalette.LightSurfaceVariant,
+        )
+        assertContrast("primary/background", ShylyPalette.LightPrimary, ShylyPalette.LightBackground)
+        assertContrast("secondary/background", ShylyPalette.LightSecondary, ShylyPalette.LightBackground)
+        assertContrast("tertiary/background", ShylyPalette.LightTertiary, ShylyPalette.LightBackground)
     }
 
     @Test
     fun darkTextPairsMeetWcagAa() {
-        val c = ShylyTokens.darkColors
-        assertContrast("onSurface/surface", c.onSurface, c.surface)
-        assertContrast("onBackground/background", c.onBackground, c.background)
-        assertContrast("onSurfaceVariant/surface", c.onSurfaceVariant, c.surface)
-        assertContrast("onSurfaceVariant/surfaceVariant", c.onSurfaceVariant, c.surfaceVariant)
-        assertContrast("onPrimary/primary", c.onPrimary, c.primary)
-        assertContrast("primary/background", c.primary, c.background)
-        assertContrast("onPrimaryContainer/primaryContainer", c.onPrimaryContainer, c.primaryContainer)
-        assertContrast("onSecondary/secondary", c.onSecondary, c.secondary)
-        assertContrast("secondary/background", c.secondary, c.background)
-        assertContrast("onSecondaryContainer/secondaryContainer", c.onSecondaryContainer, c.secondaryContainer)
-        assertContrast("onTertiary/tertiary", c.onTertiary, c.tertiary)
-        assertContrast("tertiary/background", c.tertiary, c.background)
-        assertContrast("onTertiaryContainer/tertiaryContainer", c.onTertiaryContainer, c.tertiaryContainer)
-        assertContrast("onError/error", c.onError, c.error)
-        assertContrast("error/background", c.error, c.background)
-        assertContrast("onErrorContainer/errorContainer", c.onErrorContainer, c.errorContainer)
-        assertContrast("inverseOnSurface/inverseSurface", c.inverseOnSurface, c.inverseSurface)
-    }
-
-    @Test
-    fun contrastMathSanity() {
-        assertEquals(21.0, ShylyTokens.contrastRatio(Color.Black, Color.White), 0.01)
-        assertEquals(1.0, ShylyTokens.contrastRatio(Color.White, Color.White), 0.0001)
-        // Symmetric.
-        val a = ShylyTokens.lightColors.primary
-        val b = ShylyTokens.lightColors.background
-        assertEquals(
-            ShylyTokens.contrastRatio(a, b),
-            ShylyTokens.contrastRatio(b, a),
-            0.0001,
+        assertContrast("onSurface/surface", ShylyPalette.DarkOnSurface, ShylyPalette.DarkSurface)
+        assertContrast("onSurface/background", ShylyPalette.DarkOnSurface, ShylyPalette.DarkBackground)
+        assertContrast(
+            "onSurfaceVariant/surfaceVariant",
+            ShylyPalette.DarkOnSurfaceVariant, ShylyPalette.DarkSurfaceVariant,
         )
+        assertContrast("primary/background", ShylyPalette.DarkPrimary, ShylyPalette.DarkBackground)
+        assertContrast("secondary/background", ShylyPalette.DarkSecondary, ShylyPalette.DarkBackground)
+        assertContrast("tertiary/background", ShylyPalette.DarkTertiary, ShylyPalette.DarkBackground)
     }
 
     @Test
-    fun darkIsActuallyDarkAndLightIsActuallyLight() {
-        assertTrue(ShylyTokens.relativeLuminance(ShylyTokens.darkColors.background) < 0.02)
-        assertTrue(ShylyTokens.relativeLuminance(ShylyTokens.lightColors.background) > 0.8)
-        assertTrue(
-            ShylyTokens.relativeLuminance(ShylyTokens.darkColors.surface) <
-                ShylyTokens.relativeLuminance(ShylyTokens.lightColors.surface),
+    fun spacingAndRadiusScalesAreMonotonic() {
+        val space = listOf(
+            ShylyTokens.Space.xs, ShylyTokens.Space.sm, ShylyTokens.Space.md,
+            ShylyTokens.Space.lg, ShylyTokens.Space.xl, ShylyTokens.Space.xxl,
+            ShylyTokens.Space.xxxl,
         )
+        assertEquals(space.sorted(), space)
+        assertEquals(4.dp, ShylyTokens.Space.xs)
+        val radius = listOf(
+            ShylyTokens.Radius.xs, ShylyTokens.Radius.sm, ShylyTokens.Radius.md,
+            ShylyTokens.Radius.lg, ShylyTokens.Radius.xl,
+        )
+        assertEquals(radius.sorted(), radius)
+        assertTrue(ShylyTokens.Radius.pill > ShylyTokens.Radius.sheet)
+        assertEquals(1.dp, ShylyTokens.hairline)
     }
 
     @Test
-    fun motionTokensAreOrderedAndSane() {
-        val m = ShylyTokens.Motion
-        assertTrue(m.instantMs in 1..150)
-        assertTrue(m.instantMs < m.fastMs)
-        assertTrue(m.fastMs < m.standardMs)
-        assertTrue(m.standardMs < m.emphasizedMs)
-        assertTrue(m.emphasizedMs <= 600)
-        assertTrue(m.themeMs in 200..800)
-        assertTrue(m.orbStateMs in 300..900)
-        assertTrue(m.breathMs in 2_500..6_000)
-        assertTrue(m.blinkCloseMs < m.blinkOpenMs)
-        // Springs: calm never bounces, orb has only a hint of life.
-        assertTrue(m.calmSpring<Float>().dampingRatio >= 1f)
-        assertTrue(m.orbSpring<Float>().dampingRatio in 0.7f..0.95f)
-        assertTrue(m.levelSpring<Float>().dampingRatio >= 1f)
-        assertTrue(m.orbSpring<Float>().stiffness < m.levelSpring<Float>().stiffness)
+    fun motionDurationsAreOrderedAndPositive() {
+        assertTrue(ShylyTokens.Motion.fast < ShylyTokens.Motion.medium)
+        assertTrue(ShylyTokens.Motion.medium < ShylyTokens.Motion.slow)
+        assertTrue(ShylyTokens.Motion.theme in 1..1000)
+        assertTrue(ShylyTokens.Motion.breath > ShylyTokens.Motion.sweep)
+        assertTrue(ShylyTokens.Motion.swirl > ShylyTokens.Motion.breath)
     }
 
     @Test
-    fun spacingAndRadiiScalesAreMonotonic() {
-        val spacing = listOf(
-            ShylyTokens.Spacing.xxs, ShylyTokens.Spacing.xs, ShylyTokens.Spacing.sm,
-            ShylyTokens.Spacing.md, ShylyTokens.Spacing.lg, ShylyTokens.Spacing.xl,
-            ShylyTokens.Spacing.xxl, ShylyTokens.Spacing.xxxl, ShylyTokens.Spacing.huge,
-        ).map { it.value }
-        assertEquals(spacing.sorted(), spacing)
-        assertEquals(spacing.distinct().size, spacing.size)
-
-        val radii = listOf(
-            ShylyTokens.Radii.extraSmall, ShylyTokens.Radii.small,
-            ShylyTokens.Radii.medium, ShylyTokens.Radii.large,
-            ShylyTokens.Radii.extraLarge,
-        ).map { it.value }
-        assertEquals(radii.sorted(), radii)
+    fun glassTokensAreTranslucentAndModeCorrect() {
+        assertTrue(DarkGlass.isDark)
+        assertTrue(!LightGlass.isDark)
+        listOf(DarkGlass, LightGlass).forEach { glass ->
+            // Fill stays see-through; sheet fill is near-opaque for readability.
+            assertTrue(glass.fillTop.alpha in 0.01f..0.99f)
+            assertTrue(glass.fillBottom.alpha in 0.01f..0.99f)
+            assertTrue(glass.sheetFill.alpha >= 0.9f)
+            assertTrue(glass.edgeCyan.alpha in 0.05f..0.6f)
+            assertTrue(glass.edgeViolet.alpha in 0.05f..0.6f)
+            assertTrue(glass.scrim.alpha in 0.2f..0.7f)
+        }
     }
 
     @Test
-    fun glassAndAmbientAlphasAreSubtle() {
-        val glass = ShylyTokens.Glass
-        listOf(
-            glass.surfaceAlphaLight, glass.surfaceAlphaDark,
-            glass.borderAlphaLight, glass.borderAlphaDark,
-            glass.sheenAlphaLight, glass.sheenAlphaDark,
-        ).forEach { assertTrue(it in 0f..1f) }
-        // Sheets stay near-opaque for readability.
-        assertTrue(glass.sheetAlphaLight > 0.9f && glass.sheetAlphaDark > 0.9f)
-        // Ambient glows never wash out content.
-        listOf(
-            ShylyTokens.Ambient.cyanAlphaLight, ShylyTokens.Ambient.cyanAlphaDark,
-            ShylyTokens.Ambient.violetAlphaLight, ShylyTokens.Ambient.violetAlphaDark,
-            ShylyTokens.Ambient.blueAlphaLight, ShylyTokens.Ambient.blueAlphaDark,
-        ).forEach { assertTrue(it in 0.05f..0.30f) }
-    }
-
-    @Test
-    fun typographyScaleDescends() {
-        val t = ShylyTokens.typography
-        assertTrue(t.displayLarge.fontSize.value > t.headlineLarge.fontSize.value)
-        assertTrue(t.headlineLarge.fontSize.value > t.titleLarge.fontSize.value)
-        assertTrue(t.titleLarge.fontSize.value > t.bodyLarge.fontSize.value)
-        assertTrue(t.bodyLarge.fontSize.value > t.bodyMedium.fontSize.value)
-        assertTrue(t.bodyMedium.fontSize.value > t.bodySmall.fontSize.value)
-        assertTrue(t.bodyLarge.lineHeight.value > t.bodyLarge.fontSize.value)
-    }
-
-    @Test
-    fun colorSchemeMirrorsTokens() {
-        val light = ShylyTokens.colorScheme(dark = false)
-        assertEquals(ShylyTokens.lightColors.primary, light.primary)
-        assertEquals(ShylyTokens.lightColors.background, light.background)
-        assertEquals(ShylyTokens.lightColors.surfaceContainerHigh, light.surfaceContainerHigh)
-        val dark = ShylyTokens.colorScheme(dark = true)
-        assertEquals(ShylyTokens.darkColors.primary, dark.primary)
-        assertEquals(ShylyTokens.darkColors.background, dark.background)
-        assertEquals(ShylyTokens.darkColors.error, dark.error)
+    fun blurRadiiArePositive() {
+        assertTrue(ShylyTokens.Blur.backdropGlow > ShylyTokens.Blur.glassGlow)
+        assertTrue(ShylyTokens.Blur.glassGlow > 0.dp)
     }
 }
