@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { once } from 'node:events';
 import { configuration, createGateway, listenOptions } from './server.js';
 
@@ -24,7 +25,7 @@ const health = port => new Promise((resolve, reject) => {
 });
 const request = (port, body, extra = {}) => new Promise((resolve, reject) => {
   const req = http.request({ hostname: '127.0.0.1', port, path: '/v1/chat', method: 'POST', headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json', authorization: 'Bearer valid-test-token', ...extra } }, res => {
-    let text = ''; res.setEncoding('utf8'); res.on('data', x => text += x); res.on('end', () => resolve({ status: res.statusCode, lines: text.trim().split('\n').filter(Boolean).map(JSON.parse) }));
+    let text = ''; res.setEncoding('utf8'); res.on('data', x => text += x); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, lines: text.trim().split('\n').filter(Boolean).map(JSON.parse) }));
   }); req.on('error', reject); req.end(JSON.stringify(body));
 });
 
@@ -77,7 +78,7 @@ test('returns safe error for upstream failure and rejects unsafe input', async t
   const unauthorized = await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] }, { authorization: 'Bearer invalid' });
   assert.equal(unauthorized.status, 401);
   const failure = await request(gatewayPort, { messages: [{ role: 'user', content: 'hi' }] });
-  assert.equal(failure.status, 502); assert.deepEqual(failure.lines, [{ type: 'error', message: 'Upstream request failed.' }]);
+  assert.equal(failure.status, 502); assert.deepEqual(failure.lines, [{ type: 'error', code: 'upstream_unavailable', message: 'Upstream request failed.' }]);
   assert.deepEqual(logs.filter(entry => entry.event === 'upstream_response'), [{ event: 'upstream_response', status: 503, outcome: 'failure' }]);
   assert.equal((await request(gatewayPort, { messages: [{ role: 'system', content: 'no' }] })).status, 400);
   assert.equal((await request(gatewayPort, { messages: [{ role: 'user', content: 'no' }] }, { origin: 'http://evil.test' })).status, 403);
@@ -310,13 +311,13 @@ test('fails closed on malformed or unrequested provider tool calls', async t => 
   for (const chunks of cases) {
     const { result } = await runToolStream(t, [weatherTool()], chunks);
     assert.equal(result.status, 502);
-    assert.deepEqual(result.lines, [{ type: 'error', message: 'The model returned an invalid tool call.' }]);
+    assert.deepEqual(result.lines, [{ type: 'error', code: 'invalid_tool_call', message: 'The model returned an invalid tool call.' }]);
   }
   const unrequested = await runToolStream(t, undefined, [toolDelta([
     { index: 0, id: 'call_x', type: 'function', function: { name: 'get_weather', arguments: '{}' } },
   ])]);
   assert.equal(unrequested.result.status, 502);
-  assert.deepEqual(unrequested.result.lines, [{ type: 'error', message: 'The model returned an invalid tool call.' }]);
+  assert.deepEqual(unrequested.result.lines, [{ type: 'error', code: 'invalid_tool_call', message: 'The model returned an invalid tool call.' }]);
 
   // Once headers and text are on the wire the status cannot change, but the
   // stream still ends with an explicit error event and never a done event.
@@ -327,12 +328,12 @@ test('fails closed on malformed or unrequested provider tool calls', async t => 
   assert.equal(partial.result.status, 200);
   assert.deepEqual(partial.result.lines, [
     { type: 'delta', text: 'Partial answer. ' },
-    { type: 'error', message: 'The model returned an invalid tool call.' },
+    { type: 'error', code: 'invalid_tool_call', message: 'The model returned an invalid tool call.' },
   ]);
 
   const legacy = await runToolStream(t, [weatherTool()], [{ choices: [{ delta: { function_call: { name: 'get_weather', arguments: '{}' } } }] }]);
   assert.equal(legacy.result.status, 502);
-  assert.deepEqual(legacy.result.lines, [{ type: 'error', message: 'Upstream request failed.' }]);
+  assert.deepEqual(legacy.result.lines, [{ type: 'error', code: 'upstream_unavailable', message: 'Upstream request failed.' }]);
 });
 
 test('accepts validated tool results for a subsequent model round', async t => {
@@ -404,4 +405,110 @@ test('health check answers for localhost Host when bound publicly', async t => {
     }).on('error', reject);
   });
   assert.deepEqual(result, { status: 200, body: { status: 'ok' } });
+});
+
+// ---- Error-path hardening: fast coded errors, bounded auth/upstream ----
+
+test('unauthenticated chat is rejected fast with a coded 401 JSON error', async t => {
+  const gateway = createGateway(testConfig(), authenticateTestUser, () => {});
+  const port = await listen(gateway);
+  t.after(async () => close(gateway));
+  const body = { messages: [{ role: 'user', content: 'hi' }] };
+  for (const authorization of ['', 'Bearer ', 'Basic abc']) {
+    const started = Date.now();
+    const result = await request(port, body, { authorization });
+    assert.equal(result.status, 401);
+    assert.match(result.headers['content-type'], /application\/json/);
+    assert.deepEqual(result.lines, [{ type: 'error', code: 'unauthorized', message: 'Authentication required.' }]);
+    assert.ok(Date.now() - started < 1000, 'unauthenticated rejection must be fast');
+  }
+  const invalid = await request(port, body, { authorization: 'Bearer invalid' });
+  assert.equal(invalid.status, 401);
+  assert.equal(invalid.lines[0].code, 'unauthorized');
+});
+
+test('unauthenticated request with a stalled partial body still gets its 401', async t => {
+  const gateway = createGateway(testConfig(), authenticateTestUser, () => {});
+  const port = await listen(gateway);
+  t.after(async () => close(gateway));
+  const started = Date.now();
+  const received = await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(`POST /v1/chat HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n0123456789`);
+    });
+    let text = '';
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => { text += chunk; });
+    socket.on('close', () => resolve(text));
+    socket.on('error', err => { if (text) resolve(text); else reject(err); });
+    setTimeout(() => { socket.destroy(); reject(new Error('no response to partial-body unauthenticated request')); }, 3000);
+  });
+  assert.match(received, /401 Unauthorized/);
+  assert.match(received, /"code":"unauthorized"/);
+  assert.ok(Date.now() - started < 2500);
+});
+
+test('stalled authentication times out as a coded 503, never a hang', async t => {
+  const gateway = createGateway(
+    testConfig({ authTimeoutMs: 50 }),
+    () => new Promise(() => {}), // e.g. a JWKS fetch whose body stalls
+    () => {},
+  );
+  const port = await listen(gateway);
+  t.after(async () => close(gateway));
+  const started = Date.now();
+  const result = await request(port, { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(result.status, 503);
+  assert.equal(result.lines[0].code, 'auth_timeout');
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('JWKS network failure is a retryable 503, not a sign-out 401', async () => {
+  const { generateKeyPair, SignJWT } = await import('jose');
+  const { verifyFirebaseToken } = await import('./server.js');
+  const { privateKey } = await generateKeyPair('RS256');
+  const now = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({
+    firebase: { sign_in_provider: 'password' }, auth_time: now, iat: now, exp: now + 600,
+    iss: 'https://securetoken.google.com/test-project', aud: 'test-project', sub: 'test-user',
+  }).setProtectedHeader({ alg: 'RS256', kid: 'test' }).sign(privateKey);
+  const offlineKeys = async () => { throw Object.assign(new Error('getaddrinfo failed'), { code: 'ENOTFOUND' }); };
+  await assert.rejects(verifyFirebaseToken(token, 'test-project', offlineKeys),
+    err => err.status === 503 && err.code === 'auth_unavailable');
+});
+
+test('upstream rate limit and timeout keep their own status and code', async t => {
+  const limited = await startUpstream(t, res => res.writeHead(429, { 'retry-after': '17' }).end());
+  const limitedPort = await startGateway(t, limited);
+  const rateLimited = await request(limitedPort, { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(rateLimited.status, 429);
+  assert.equal(rateLimited.lines[0].code, 'rate_limited');
+  assert.equal(rateLimited.headers['retry-after'], '17');
+
+  const slow = await startUpstream(t, res => setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: [DONE]\n\n');
+  }, 500));
+  const gateway = createGateway(testConfig({ url: slow, upstreamTimeoutMs: 50 }), authenticateTestUser, () => {});
+  const slowPort = await listen(gateway);
+  t.after(async () => close(gateway));
+  const started = Date.now();
+  const timedOut = await request(slowPort, { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(timedOut.status, 504);
+  assert.equal(timedOut.lines[0].code, 'upstream_timeout');
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('an upstream stream with no reply text is an empty-reply error, not done', async t => {
+  const url = await startUpstream(t, res => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: [DONE]\n\n');
+  });
+  const port = await startGateway(t, url);
+  const result = await request(port, { messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(result.status, 502);
+  assert.deepEqual(result.lines, [{
+    type: 'error', code: 'empty_reply',
+    message: 'The AI service returned an empty reply. Please try again.',
+  }]);
 });

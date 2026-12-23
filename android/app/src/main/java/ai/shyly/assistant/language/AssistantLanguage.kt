@@ -5,14 +5,15 @@ package ai.shyly.assistant.language
  *
  * Detection is intentionally conservative: only script evidence that is
  * unambiguous on a phone keyboard is trusted without a server round-trip.
- * Devanagari is shared by Hindi and Nepali, so Roman/word evidence is used
- * to disambiguate. An explicit saved preference is sticky (see
- * [resolvePreferred]); detection decides only in Auto mode.
+ * Devanagari is shared by Hindi, Nepali and Bhojpuri, so Roman/word
+ * evidence is used to disambiguate. An explicit saved preference is sticky
+ * (see [resolvePreferred]); detection decides only in Auto mode.
  */
 internal enum class AssistantLanguage(val tag: String, val displayName: String) {
     ENGLISH("en", "English"),
     HINDI("hi", "Hindi"),
     NEPALI("ne", "Nepali"),
+    BHOJPURI("bho", "Bhojpuri"),
     UNKNOWN("", "Unknown");
 
     companion object {
@@ -58,6 +59,30 @@ internal object LanguageDetector {
         "मुझे", "तुम्हें", "आपको", "नहीं", "चाहिए", "मेरा", "मेरी",
         "तुम्हारा", "आपका", "करना", "करो",
     )
+    // Bhojpuri shares Devanagari (and much vocabulary) with Hindi, so only
+    // distinctive forms are scored, weighted by precision. Strong forms
+    // (रउआ/rauwa "you", बानी/baani "am", बाटे/baate "is", नईखे/naikhe
+    // "is not", कइसे "how") rarely occur in standard Hindi or Nepali and
+    // score 2; weaker dialect forms (बा, काहे, हमार, तोहार, रहल) also occur
+    // in colloquial Hindi/Awadhi and score 1, so one weak word alone never
+    // flips a message to Bhojpuri. Roman "kaise" is a Hindi hint, so the
+    // Bhojpuri phrase "kaise ba" is matched as a phrase below.
+    private val bhojpuriStrongHints = setOf(
+        "rauwa", "raura", "rauaa", "baani", "baate", "baade", "baaran",
+        "naikhe", "naeekhe", "hamni", "kaisan", "kawan", "kekar",
+        "रउआ", "रउरा", "बानी", "बाटे", "बाड़े", "बाड़न", "नईखे", "नइखे",
+        "हमनी", "कइसे", "कइसन", "कवन", "केकर", "होखे", "करेला",
+    )
+    private val bhojpuriWeakHints = setOf(
+        "kaahe", "hamaar", "tohaar", "rahal", "okar", "ekar", "chahi",
+        "karab", "jaib", "hoi",
+        "बा", "काहे", "हमार", "तोहार", "रहल", "ओकर", "एकर", "चाहीं",
+        "करब", "जाइब", "होई", "बिया",
+    )
+    private val bhojpuriPhrases = listOf(
+        Regex("\\b(kaise|kaisan|ka|theek|thik|sab)\\s+ba\\b"),
+        Regex("\\bka\\s+haal\\s+ba\\b"),
+    )
 
     fun detect(text: String): AssistantLanguage {
         if (text.isBlank()) return AssistantLanguage.UNKNOWN
@@ -75,21 +100,32 @@ internal object LanguageDetector {
         val words = lower.split(Regex("[^\\p{L}\\p{M}']+")).filter { it.isNotEmpty() }.toSet()
         val nepaliScore = words.count { it in nepaliHints }
         val hindiScore = words.count { it in hindiHints }
+        // A phrase match ("kaise ba") outweighs the Hindi hint inside it.
+        val bhojpuriScore = words.count { it in bhojpuriStrongHints } * 2 +
+            words.count { it in bhojpuriWeakHints } +
+            if (bhojpuriPhrases.any { it.containsMatchIn(lower) }) 3 else 0
+
+        // Highest score wins only outright and, for Bhojpuri, only with at
+        // least one strong form (or two weak ones): a lone weak dialect
+        // word is inconclusive, not Bhojpuri. Equal evidence is likewise
+        // inconclusive: callers fall back to the saved/current language.
+        fun best(englishFallback: Boolean): AssistantLanguage {
+            val scores = listOf(
+                AssistantLanguage.NEPALI to nepaliScore,
+                AssistantLanguage.HINDI to hindiScore,
+                AssistantLanguage.BHOJPURI to if (bhojpuriScore >= 2) bhojpuriScore else 0,
+            )
+            val top = scores.maxOf { it.second }
+            if (top == 0) {
+                return if (englishFallback) AssistantLanguage.ENGLISH else AssistantLanguage.UNKNOWN
+            }
+            val winners = scores.filter { it.second == top }
+            return if (winners.size == 1) winners.single().first else AssistantLanguage.UNKNOWN
+        }
 
         return when {
-            devanagari >= 2 && devanagari >= latinLetters -> when {
-                nepaliScore > hindiScore -> AssistantLanguage.NEPALI
-                hindiScore > nepaliScore -> AssistantLanguage.HINDI
-                else -> AssistantLanguage.UNKNOWN
-            }
-            latinLetters >= 2 -> when {
-                nepaliScore > hindiScore -> AssistantLanguage.NEPALI
-                hindiScore > nepaliScore -> AssistantLanguage.HINDI
-                // Equal Hindi/Nepali evidence is inconclusive, not English:
-                // callers fall back to the saved/current language instead.
-                nepaliScore > 0 -> AssistantLanguage.UNKNOWN
-                else -> AssistantLanguage.ENGLISH
-            }
+            devanagari >= 2 && devanagari >= latinLetters -> best(englishFallback = false)
+            latinLetters >= 2 -> best(englishFallback = true)
             else -> AssistantLanguage.UNKNOWN
         }
     }
@@ -131,6 +167,8 @@ internal object LanguageDetector {
         AssistantLanguage.ENGLISH -> "Respond in English."
         AssistantLanguage.HINDI -> "Respond in Hindi (हिन्दी). Match the script the user used."
         AssistantLanguage.NEPALI -> "Respond in Nepali (नेपाली). Match the script the user used."
+        AssistantLanguage.BHOJPURI ->
+            "Respond in Bhojpuri (भोजपुरी), not Hindi. Match the script the user used."
         AssistantLanguage.UNKNOWN -> ""
     }
 }

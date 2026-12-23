@@ -6,7 +6,19 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 const DEFAULT_HOST = '0.0.0.0';
 const DEFAULT_PORT = 10000;
 const HEALTH_PATH = '/healthz';
-const FIREBASE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'));
+// Explicit JWKS bounds. Note jose's timeoutDuration only covers time to
+// the JWKS response headers; a stalled response body is bounded by the
+// authenticate() race in createGateway, not by jose.
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+  { timeoutDuration: 5000, cooldownDuration: 30000, cacheMaxAge: 600000 },
+);
+// Hard bounds for every external wait in a chat request. A request must
+// always end with a response (or a destroyed socket) inside these limits:
+// auth, then upstream. Nothing in the handler awaits unbounded I/O.
+export const AUTH_TIMEOUT_MS = 5000;
+export const UPSTREAM_TIMEOUT_MS = 60000;
+const ERROR_BODY_DRAIN_MS = 1000;
 
 export function listenOptions(env = process.env) {
   const rawPort = env.PORT ?? String(DEFAULT_PORT);
@@ -55,8 +67,51 @@ export function configuration(env) {
   return { url: url.href, key, model, firebaseProjectId };
 }
 
+// Every failure carries a stable machine-readable code alongside the HTTP
+// status, so clients can distinguish auth expiry, rate limiting, upstream
+// timeout and plain unavailability without parsing message text.
 class Failure extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code = 'internal_error') {
+    super(message); this.status = status; this.code = code;
+  }
+}
+class AuthTimeout extends Error {}
+
+function boundedMs(value, fallback, min, max) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+// Races a promise against a deadline. The losing promise keeps a catch
+// handler attached via the race, so a late rejection is never unhandled.
+function withDeadline(promise, ms, makeError) {
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(makeError()), ms); });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+// Before an early error response (401/403/400...) the request body may be
+// unread. Answering with Connection: close over an unread body can make
+// proxies drop or stall the response, so discard a bounded amount of body
+// first. A client that stalls its body only delays the error by
+// ERROR_BODY_DRAIN_MS; the caller then destroys the socket after flushing.
+function discardUnreadBody(req) {
+  if (req.readableEnded || req.destroyed) return Promise.resolve(true);
+  return new Promise(resolve => {
+    let bytes = 0;
+    const done = drained => {
+      clearTimeout(timer);
+      req.off('data', onData); req.off('end', onEnd);
+      req.off('error', onGone); req.off('close', onGone);
+      resolve(drained);
+    };
+    const onData = chunk => { if ((bytes += chunk.length) > BODY_LIMIT) done(false); };
+    const onEnd = () => done(true);
+    const onGone = () => done(false);
+    const timer = setTimeout(() => done(false), ERROR_BODY_DRAIN_MS);
+    req.on('data', onData); req.once('end', onEnd);
+    req.once('error', onGone); req.once('close', onGone);
+    req.resume();
+  });
 }
 
 function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype; }
@@ -167,7 +222,7 @@ async function readMessages(req) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    if ((bytes += chunk.length) > BODY_LIMIT) throw new Failure(413, 'Request too large.');
+    if ((bytes += chunk.length) > BODY_LIMIT) throw new Failure(413, 'Request too large.', 'payload_too_large');
     chunks.push(chunk);
   }
   let body;
@@ -183,19 +238,19 @@ async function readMessages(req) {
   const endingOk = lastRole === 'user' || (toolsPresent && lastRole === 'tool');
   if (!Array.isArray(msgs) || !keysOk || msgs.length < 1 || msgs.length > 64 ||
       msgs.some(m => !validMessage(m)) || !endingOk) {
-    throw new Failure(400, 'Expected a bounded user/assistant conversation ending with a user message.');
+    throw new Failure(400, 'Expected a bounded user/assistant conversation ending with a user message.', 'invalid_request');
   }
   if (toolsPresent) {
-    if (!validTools(body.tools)) throw new Failure(400, 'Expected bounded validated tool definitions.');
+    if (!validTools(body.tools)) throw new Failure(400, 'Expected bounded validated tool definitions.', 'invalid_request');
     const declared = new Set(body.tools.map(t => t.function.name));
     if (msgs.some(m => m.role === 'assistant' && m.tool_calls?.some(c => !declared.has(c.function.name)))) {
-      throw new Failure(400, 'Tool calls must match validated tool definitions.');
+      throw new Failure(400, 'Tool calls must match validated tool definitions.', 'invalid_request');
     }
     if (msgs.some(m => m.role === 'tool' || (m.role === 'assistant' && m.tool_calls)) && !validToolRound(msgs)) {
-      throw new Failure(400, 'Expected matching validated tool results.');
+      throw new Failure(400, 'Expected matching validated tool results.', 'invalid_request');
     }
   } else if (msgs.some(m => m.role === 'tool' || (m.role === 'assistant' && m.tool_calls))) {
-    throw new Failure(400, 'Tool messages require validated tool definitions.');
+    throw new Failure(400, 'Tool messages require validated tool definitions.', 'invalid_request');
   }
   return { messages: [{ role: 'system', content: toolsPresent ? TOOL_SAFETY : SAFETY }, ...msgs], tools: toolsPresent ? body.tools : undefined };
 }
@@ -228,7 +283,7 @@ async function* streamEvents(body, allowToolCalls) {
         if (text) yield { type: 'text', text };
         if (choice.delta.tool_calls !== undefined) {
           if (!Array.isArray(choice.delta.tool_calls)) throw new Error();
-          if (choice.delta.tool_calls.length && !allowToolCalls) throw new Failure(502, TOOL_CALL_ERROR);
+          if (choice.delta.tool_calls.length && !allowToolCalls) throw new Failure(502, TOOL_CALL_ERROR, 'invalid_tool_call');
           for (const part of choice.delta.tool_calls) yield { type: 'tool_delta', part };
         }
       }
@@ -242,7 +297,7 @@ async function* streamEvents(body, allowToolCalls) {
 // is untrusted: unknown names, bad JSON, duplicate or missing ids fail closed.
 function createToolCallCollector(allowedNames) {
   const calls = new Map();
-  const invalid = () => new Failure(502, TOOL_CALL_ERROR);
+  const invalid = () => new Failure(502, TOOL_CALL_ERROR, 'invalid_tool_call');
   function add(part) {
     if (!isPlainObject(part) || Object.keys(part).some(k => !['index', 'id', 'type', 'function'].includes(k))) throw invalid();
     if (!Number.isInteger(part.index) || part.index < 0 || part.index >= MAX_TOOL_CALLS_PER_RESPONSE) throw invalid();
@@ -282,8 +337,13 @@ function createToolCallCollector(allowedNames) {
   return { add, finish };
 }
 
+const AUTH_UNAVAILABLE_CODES = new Set([
+  'ERR_JWKS_TIMEOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED',
+  'ETIMEDOUT', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+
 export async function verifyFirebaseToken(token, projectId, keys = FIREBASE_JWKS) {
-  if (!token || token.length > 8192) throw new Failure(401, 'Authentication required.');
+  if (!token || token.length > 8192) throw new Failure(401, 'Authentication required.', 'unauthorized');
   try {
     const { payload } = await jwtVerify(token, keys, {
       algorithms: ['RS256'], issuer: `https://securetoken.google.com/${projectId}`,
@@ -293,8 +353,14 @@ export async function verifyFirebaseToken(token, projectId, keys = FIREBASE_JWKS
       throw new Error('Invalid Firebase user.');
     }
     return payload.sub;
-  } catch {
-    throw new Failure(401, 'Valid Firebase sign-in required.');
+  } catch (err) {
+    // A JWKS fetch/network failure says nothing about the token: report a
+    // retryable 503 instead of forcing the client to refresh and sign out.
+    if (AUTH_UNAVAILABLE_CODES.has(err?.code) ||
+        /JSON Web Key Set/.test(err?.message ?? '')) {
+      throw new Failure(503, "Sign-in couldn't be verified right now. Please try again.", 'auth_unavailable');
+    }
+    throw new Failure(401, 'Valid Firebase sign-in required.', 'unauthorized');
   }
 }
 
@@ -327,30 +393,49 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
       const allowedHosts = new Set([authority, ...(publicHost ? [publicHost] : [])]);
       if (req.headersDistinct.host?.length !== 1 || !allowedHosts.has(req.headers.host) ||
           (req.headers.origin !== undefined && req.headers.origin !== `http://${authority}` &&
-            (!publicHost || req.headers.origin !== `https://${publicHost}`))) throw new Failure(403, 'Forbidden.');
-      if (req.url !== '/v1/chat') throw new Failure(404, 'Not found.');
-      if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new Failure(405, 'POST required.'); }
-      if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '') || req.headers['content-encoding']) throw new Failure(415, 'Expected uncompressed JSON.');
-      if (Number(req.headers['content-length']) > BODY_LIMIT) throw new Failure(413, 'Request too large.');
+            (!publicHost || req.headers.origin !== `https://${publicHost}`))) throw new Failure(403, 'Forbidden.', 'forbidden');
+      if (req.url !== '/v1/chat') throw new Failure(404, 'Not found.', 'not_found');
+      if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new Failure(405, 'POST required.', 'method_not_allowed'); }
+      if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '') || req.headers['content-encoding']) throw new Failure(415, 'Expected uncompressed JSON.', 'unsupported_media_type');
+      if (Number(req.headers['content-length']) > BODY_LIMIT) throw new Failure(413, 'Request too large.', 'payload_too_large');
       const authorization = req.headers.authorization ?? '';
-      if (authorization.length > 8200 || !authorization.startsWith('Bearer ')) {
+      if (authorization.length > 8200 || !authorization.startsWith('Bearer ') ||
+          !authorization.slice(7).trim()) {
         if (isChatRequest) log('firebase_authentication', { outcome: 'failure' });
-        throw new Failure(401, 'Authentication required.');
+        throw new Failure(401, 'Authentication required.', 'unauthorized');
       }
       let userId;
-      try { userId = await authenticate(authorization.slice(7), config.firebaseProjectId); }
-      catch {
+      try {
+        userId = await withDeadline(
+          Promise.resolve().then(() => authenticate(authorization.slice(7), config.firebaseProjectId)),
+          boundedMs(config.authTimeoutMs, AUTH_TIMEOUT_MS, 10, 30000),
+          () => new AuthTimeout(),
+        );
+      } catch (err) {
         if (isChatRequest) log('firebase_authentication', { outcome: 'failure' });
-        throw new Failure(401, 'Valid Firebase sign-in required.');
+        if (err instanceof AuthTimeout) {
+          throw new Failure(503, "Sign-in couldn't be verified right now. Please try again.", 'auth_timeout');
+        }
+        if (err instanceof Failure) throw err;
+        throw new Failure(401, 'Valid Firebase sign-in required.', 'unauthorized');
       }
       if (isChatRequest) log('firebase_authentication', { outcome: 'success' });
       const now = Date.now();
       while (recentStarts.length && recentStarts[0].time <= now - 60000) recentStarts.shift();
       const userStarts = recentStarts.filter(entry => entry.uid === userId).length;
-      if (active >= 2 || userStarts >= 20 || recentStarts.length >= 60) throw new Failure(429, 'Too many requests.');
+      if (active >= 2 || userStarts >= 20 || recentStarts.length >= 60) {
+        res.setHeader('Retry-After', active >= 2 ? '5' : '60');
+        throw new Failure(429, 'Too many requests.', 'rate_limited');
+      }
       recentStarts.push({ time: now, uid: userId }); active++; admitted = true;
       const { messages: outboundMessages, tools } = await readMessages(req);
-      timer = setTimeout(() => abort.abort(), 60000);
+      let upstreamTimedOut = false;
+      timer = setTimeout(() => {
+        upstreamTimedOut = true; abort.abort();
+      }, boundedMs(config.upstreamTimeoutMs, UPSTREAM_TIMEOUT_MS, 10, 120000));
+      const upstreamFailure = () => upstreamTimedOut
+        ? new Failure(504, 'The AI service took too long to reply. Please try again.', 'upstream_timeout')
+        : new Failure(502, 'Upstream request failed.', 'upstream_unavailable');
       let upstream;
       try {
         upstream = await fetch(config.url, {
@@ -360,36 +445,72 @@ export function createGateway(config, authenticate = verifyFirebaseToken, logger
         });
       } catch {
         if (isChatRequest) log('upstream_response', { status: null, outcome: 'failure' });
-        throw new Error();
+        throw upstreamFailure();
       }
       const upstreamAccepted = upstream.ok && upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'text/event-stream';
       if (isChatRequest) log('upstream_response', { status: upstream.status, outcome: upstreamAccepted ? 'success' : 'failure' });
-      if (!upstreamAccepted) throw new Error();
-      const collector = tools ? createToolCallCollector(new Set(tools.map(t => t.function.name))) : null;
-      let toolCallCount = 0;
-      for await (const event of streamEvents(upstream.body, !!collector)) {
-        if (event.type === 'tool_delta') { collector.add(event.part); continue; }
-        if (!res.write(line({ type: 'delta', text: event.text }))) await once(res, 'drain', { signal: abort.signal });
-      }
-      if (collector) {
-        for (const call of collector.finish()) {
-          toolCallCount++;
-          if (!res.write(line({ type: 'tool_call', id: call.id, name: call.name, arguments: call.arguments }))) await once(res, 'drain', { signal: abort.signal });
+      if (!upstreamAccepted) {
+        const retryAfter = Number(upstream.headers.get('retry-after'));
+        await withDeadline(
+          Promise.resolve(upstream.body?.cancel()).catch(() => {}),
+          1000, () => new Error(),
+        ).catch(() => {});
+        if (upstream.status === 429) {
+          res.setHeader('Retry-After', String(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 3600 ? retryAfter : 60));
+          throw new Failure(429, 'Too many requests.', 'rate_limited');
         }
+        throw upstreamFailure();
+      }
+      const collector = tools ? createToolCallCollector(new Set(tools.map(t => t.function.name))) : null;
+      let toolCallCount = 0, sawReplyText = false;
+      try {
+        for await (const event of streamEvents(upstream.body, !!collector)) {
+          if (event.type === 'tool_delta') { collector.add(event.part); continue; }
+          if (event.text.trim()) sawReplyText = true;
+          if (!res.write(line({ type: 'delta', text: event.text }))) await once(res, 'drain', { signal: abort.signal });
+        }
+        if (collector) {
+          for (const call of collector.finish()) {
+            toolCallCount++;
+            if (!res.write(line({ type: 'tool_call', id: call.id, name: call.name, arguments: call.arguments }))) await once(res, 'drain', { signal: abort.signal });
+          }
+        }
+      } catch (err) {
+        if (err instanceof Failure) throw err;
+        throw upstreamFailure();
+      }
+      // A completed stream with neither reply text nor a tool call is an
+      // empty reply, not a successful blank answer.
+      if (!sawReplyText && toolCallCount === 0) {
+        throw new Failure(502, 'The AI service returned an empty reply. Please try again.', 'empty_reply');
       }
       res.end(line({ type: 'done' }));
       if (isChatRequest) log('ndjson_stream', { outcome: 'success', ...(toolCallCount ? { tool_calls: toolCallCount } : {}) });
     } catch (err) {
-      if (!res.destroyed) {
-        if (!res.headersSent) { res.statusCode = err instanceof Failure ? err.status : 502; res.setHeader('Connection', 'close'); }
-        res.end(line({ type: 'error', message: err instanceof Failure ? err.message : 'Upstream request failed.' }));
+      if (!res.destroyed && !res.writableEnded) {
+        const failure = err instanceof Failure
+          ? err
+          : new Failure(502, 'Upstream request failed.', 'upstream_unavailable');
+        if (!res.headersSent) {
+          const drained = await discardUnreadBody(req);
+          if (!res.destroyed && !res.writableEnded) {
+            res.statusCode = failure.status;
+            res.setHeader('Connection', 'close');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            const body = line({ type: 'error', code: failure.code, message: failure.message });
+            if (drained) res.end(body);
+            else res.end(body, () => req.socket?.destroy());
+          }
+        } else {
+          res.end(line({ type: 'error', code: failure.code, message: failure.message }));
+        }
       }
     } finally {
       clearTimeout(timer); abort.abort(); if (admitted) active--;
     }
   });
   server.maxConnections = 32;
-  server.setTimeout(30000);
+  server.setTimeout(90000);
   return server;
 }
 

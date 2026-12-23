@@ -49,4 +49,11 @@ class MessageMarkdownTest {
         assertEquals("<strong>Hi</strong>", highlighted.text)
         assertEquals(2, highlighted.spanStyles.count { it.item.color == androidx.compose.ui.graphics.Color.Magenta })
     }
+
+    @Test fun inlineCodeUsesSuppliedThemeBackground() {
+        val background = androidx.compose.ui.graphics.Color.Magenta
+        val result = inlineMarkdown("run `main()` now", codeBackground = background)
+        assertEquals("run main() now", result.text)
+        assertTrue(result.spanStyles.any { it.item.background == background })
+    }
 }

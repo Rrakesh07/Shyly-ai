@@ -25,16 +25,36 @@ internal object SpeechLanguageMatcher {
     }
 
     /** Primary languages SHYLY can converse in; settings never offer others. */
-    val assistantPrimaryLanguages = listOf("en", "hi", "ne")
+    val assistantPrimaryLanguages = listOf("en", "hi", "ne", "bho")
 
-    /** True for blank (Auto/device default) or an English/Hindi/Nepali tag. */
+    /** True for blank (Auto/device default) or an English/Hindi/Nepali/Bhojpuri tag. */
     fun isAssistantLanguageTag(tag: String): Boolean =
         tag.isBlank() || primaryLanguage(tag) in assistantPrimaryLanguages
 
-    /** Selectable speech languages: Auto plus English, Hindi and Nepali. */
+    /** Selectable speech languages: Auto plus English, Hindi, Nepali and Bhojpuri. */
     fun assistantLanguageTags(): List<String> = listOf("") + assistantPrimaryLanguages
 
-    /** Voices the settings UI may offer: English/Hindi/Nepali only. */
+    /**
+     * Honest disclosure for the one deliberate voice substitution SHYLY
+     * makes. Android speech engines almost never ship a Bhojpuri voice, so
+     * a Bhojpuri reply is read by the closest Devanagari voice (Hindi)
+     * rather than not read at all. That Hindi voice must never be presented
+     * as a Bhojpuri voice: UI/engine layers should surface this note
+     * whenever [isFallbackVoice] is true for the selected voice.
+     */
+    const val BHOJPURI_HINDI_VOICE_NOTE =
+        "No Bhojpuri voice is installed, so Bhojpuri replies are read aloud " +
+            "with a Hindi voice. The reply text itself stays in Bhojpuri."
+
+    /** True when [selectedTag] is a substitute voice, not the requested language. */
+    fun isFallbackVoice(requestedTag: String, selectedTag: String): Boolean =
+        primaryLanguage(requestedTag) == "bho" && primaryLanguage(selectedTag) == "hi"
+
+    /** Disclosure to show for a fallback voice, or null when none is used. */
+    fun fallbackVoiceNote(requestedTag: String, selectedTag: String): String? =
+        if (isFallbackVoice(requestedTag, selectedTag)) BHOJPURI_HINDI_VOICE_NOTE else null
+
+    /** Voices the settings UI may offer: English/Hindi/Nepali/Bhojpuri only. */
     fun assistantVoices(voices: List<VoiceChoice>): List<VoiceChoice> =
         voices.filter { primaryLanguage(it.languageTag) in assistantPrimaryLanguages }
 
@@ -81,7 +101,12 @@ internal object SpeechLanguageMatcher {
         // Never substitute a different language's voice for a reply: a Hindi
         // reply read by an English voice is gibberish. Device-default
         // fallback is only for "no language specified" (Auto/unknown).
+        // Sole exception, disclosed via [BHOJPURI_HINDI_VOICE_NOTE]: a real
+        // Bhojpuri voice wins when the engine reports one; otherwise a
+        // Hindi (same-script) voice reads Bhojpuri text. It is a Hindi
+        // voice, not a Bhojpuri voice, and must be labelled as such.
         return forLanguage(preferredLanguageTag)
+            ?: if (primaryLanguage(preferredLanguageTag) == "bho") forLanguage("hi") else null
             ?: if (normalizeTag(preferredLanguageTag).isEmpty()) forLanguage(defaultLanguageTag) else null
     }
 }

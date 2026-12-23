@@ -72,7 +72,7 @@ class SpeechLanguageMatcherTest {
     }
 
     @Test fun settingsOnlyOfferAssistantLanguages() {
-        assertEquals(listOf("", "en", "hi", "ne"), SpeechLanguageMatcher.assistantLanguageTags())
+        assertEquals(listOf("", "en", "hi", "ne", "bho"), SpeechLanguageMatcher.assistantLanguageTags())
         assertTrue(SpeechLanguageMatcher.isAssistantLanguageTag(""))
         assertTrue(SpeechLanguageMatcher.isAssistantLanguageTag("ne-NP"))
         assertFalse(SpeechLanguageMatcher.isAssistantLanguageTag("fr-FR"))
@@ -94,5 +94,35 @@ class SpeechLanguageMatcherTest {
         // No requested or default voice exists: let Android keep its default.
         assertNull(SpeechLanguageMatcher.selectVoice(voices, "", "ja", "ko-KR"))
         assertNull(SpeechLanguageMatcher.selectVoice(emptyList(), "", "hi", "en-US"))
+    }
+
+    @Test fun bhojpuriFallsBackToDisclosedHindiVoiceOnly() {
+        // No Bhojpuri voice installed: the Hindi (same-script) voice reads
+        // Bhojpuri text, and the substitution is disclosed, never labelled
+        // as a Bhojpuri voice.
+        val selected = SpeechLanguageMatcher.selectVoice(voices, "", "bho", "en-US")
+        assertEquals("hi-in-1", selected?.name)
+        assertTrue(SpeechLanguageMatcher.isFallbackVoice("bho", selected!!.languageTag))
+        val note = SpeechLanguageMatcher.fallbackVoiceNote("bho", selected.languageTag)
+        assertTrue(note!!.contains("Hindi voice"))
+        assertTrue(note.contains("No Bhojpuri voice"))
+        // A real Bhojpuri voice, when the engine reports one, wins outright.
+        val withBhojpuri = voices + voice("bho-in-1", "bho-IN")
+        assertEquals(
+            "bho-in-1",
+            SpeechLanguageMatcher.selectVoice(withBhojpuri, "", "bho", "en-US")?.name,
+        )
+        assertFalse(SpeechLanguageMatcher.isFallbackVoice("bho", "bho-IN"))
+        assertNull(SpeechLanguageMatcher.fallbackVoiceNote("bho", "bho-IN"))
+        // Without Hindi either, no other language is substituted.
+        assertNull(SpeechLanguageMatcher.selectVoice(
+            listOf(voice("en-us-1", "en-US")), "", "bho", "en-US",
+        ))
+        assertTrue(SpeechLanguageMatcher.isAssistantLanguageTag("bho"))
+        assertEquals(
+            listOf("bho-in-1"),
+            SpeechLanguageMatcher.assistantVoices(withBhojpuri)
+                .filter { it.languageTag.startsWith("bho") }.map { it.name },
+        )
     }
 }

@@ -1,6 +1,7 @@
 package ai.shyly.assistant.language
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanguageDetectorTest {
@@ -122,5 +123,55 @@ class LanguageDetectorTest {
     fun bestMatchPicksFirstSupported() {
         assertEquals(AssistantLanguage.HINDI, AssistantLanguage.bestMatch(listOf("fr-FR", "hi-IN", "en-US")))
         assertEquals(AssistantLanguage.UNKNOWN, AssistantLanguage.bestMatch(listOf("fr-FR", "de-DE")))
+    }
+
+    @Test
+    fun detectsBhojpuriDevanagari() {
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("रउआ कइसे बानी?"))
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("कइसे बा? सब ठीक बा"))
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("रउआ कहाँ बानी?"))
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("ई काम नईखे भइल"))
+    }
+
+    @Test
+    fun detectsBhojpuriRoman() {
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("Rauwa kaise baani?"))
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("Kaise ba? Sab theek ba"))
+        assertEquals(AssistantLanguage.BHOJPURI, LanguageDetector.detect("Hamaar ghar kawan baate?"))
+    }
+
+    @Test
+    fun weakDialectWordsAloneDoNotForceBhojpuri() {
+        // हमार/काहे also occur in colloquial Hindi: standard Hindi markers win.
+        assertEquals(AssistantLanguage.HINDI, LanguageDetector.detect("हमार नाम राहुल है"))
+        assertEquals(AssistantLanguage.HINDI, LanguageDetector.detect("काहे नहीं आया?"))
+        assertEquals(AssistantLanguage.HINDI, LanguageDetector.detect("Hamaar naam Rahul hai"))
+        // Hindi and Nepali detection is unchanged by the Bhojpuri hints.
+        assertEquals(AssistantLanguage.HINDI, LanguageDetector.detect("मुझे नहीं पता क्या करना है"))
+        assertEquals(AssistantLanguage.NEPALI, LanguageDetector.detect("मलाई थाहा छैन के गर्ने"))
+        assertEquals(AssistantLanguage.NEPALI, LanguageDetector.detect("Tapailai kasto cha?"))
+    }
+
+    @Test
+    fun bhojpuriTagInstructionAndSpeechLanguage() {
+        assertEquals(AssistantLanguage.BHOJPURI, AssistantLanguage.fromTag("bho"))
+        assertEquals(AssistantLanguage.BHOJPURI, AssistantLanguage.fromTag("bho-IN"))
+        assertEquals("Bhojpuri", AssistantLanguage.BHOJPURI.displayName)
+        assertEquals("bho", AssistantLanguage.BHOJPURI.tag)
+        val instruction = LanguageDetector.replyInstruction(AssistantLanguage.BHOJPURI)
+        assertTrue(instruction.contains("Bhojpuri"))
+        assertTrue(instruction.contains("not Hindi"))
+        assertEquals(
+            AssistantLanguage.BHOJPURI,
+            LanguageDetector.speechLanguageFor("रउआ कइसे बानी?"),
+        )
+        assertEquals(
+            AssistantLanguage.BHOJPURI,
+            LanguageDetector.speechLanguageFor("राहुल पटना", current = AssistantLanguage.BHOJPURI),
+        )
+        assertEquals(
+            AssistantLanguage.BHOJPURI,
+            LanguageDetector.resolvePreferred(AssistantLanguage.BHOJPURI, AssistantLanguage.HINDI),
+        )
     }
 }

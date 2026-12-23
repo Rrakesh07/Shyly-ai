@@ -127,8 +127,14 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private var refreshJob: Job? = null
     private var restoreJob: Job? = null
     private val main = Handler(Looper.getMainLooper())
+    // Bounded transport timeouts: the gateway bounds auth (~5s) and
+    // upstream streaming (60s), so silence beyond these limits is a hang,
+    // not a slow reply. The per-round call timeout is capped separately.
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
-        .followSslRedirects(false).retryOnConnectionFailure(false).readTimeout(120, TimeUnit.SECONDS).build()
+        .followSslRedirects(false).retryOnConnectionFailure(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS).build()
     private val authApi = FirebaseAuthApi(client, BuildConfig.FIREBASE_KEY)
     private var active: Call? = null
     private var activeTurn: Job? = null
@@ -789,7 +795,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         object SignedOut : RoundResult
 
         /** Gateway or transport failed before a usable round completed. */
-        data class Failed(val message: String) : RoundResult
+        data class Failed(val message: String, val retryable: Boolean = true) : RoundResult
 
         /** One streamed gateway response completed. Tool outcomes are handled by [runTurn]. */
         data class Completed(val text: String, val toolCalls: List<ToolCallRequest>) : RoundResult
@@ -836,12 +842,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 // not this in-memory set, protects the turn after restart.
                 throw cancelled
             } catch (failure: Exception) {
-                val message = if (failure is IOException) {
-                    TurnExecutionPolicy.connectionFailureMessage(failure)
+                if (failure is IOException) {
+                    val gatewayFailure = TurnExecutionPolicy.transportFailure(failure)
+                    failTurn(turn, gatewayFailure.displayMessage, retryable = gatewayFailure.retryable)
                 } else {
-                    "Something went wrong while answering. Please try again."
+                    failTurn(turn, "Something went wrong while answering. Please try again.")
                 }
-                failTurn(turn, message)
             } finally {
                 if (turnToken == token) {
                     activeTurn = null
@@ -906,12 +912,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 Transcript.request(turn.history, turn.guidance, tools, protocol)
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
             } catch (_: Exception) {
-                failTurn(turn, "This conversation is too long to send safely.")
+                failTurn(turn, "This conversation is too long to send safely. Start a new chat to continue.", retryable = false)
                 return
             }
             when (val round = performRound(turn, body)) {
                 RoundResult.SignedOut -> return
-                is RoundResult.Failed -> { failTurn(turn, round.message); return }
+                is RoundResult.Failed -> { failTurn(turn, round.message, retryable = round.retryable); return }
                 is RoundResult.Completed -> {
                     if (round.toolCalls.isEmpty()) {
                         completeTurn(turn)
@@ -983,7 +989,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         allowAuthRetry: Boolean = true,
     ): RoundResult {
         val roundStartedMs = System.currentTimeMillis()
-        val budgetMs = turn.remainingGatewayMs.coerceAtLeast(1L)
+        val budgetMs = turn.remainingGatewayMs
+            .coerceIn(1L, TurnExecutionPolicy.MAX_GATEWAY_ROUND_MS)
         val call = client.newCall(GatewayTransport.postNdjson(BuildConfig.CHAT_URL, token, body))
         call.timeout().timeout(budgetMs, TimeUnit.MILLISECONDS)
         active = call
@@ -1008,7 +1015,24 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                         return@use RoundResult.SignedOut
                     }
                     GatewayHttpClass.FAILURE -> {
-                        return@use RoundResult.Failed(TurnExecutionPolicy.gatewayFailureMessage(it.code))
+                        // The gateway's JSON error body carries a stable
+                        // code (rate_limited, upstream_timeout, ...). Read
+                        // it only when small; never log or show it raw.
+                        val errorCode = runCatching {
+                            val body = it.body
+                            if (body != null && body.contentLength() in 1..8192) {
+                                JSONObject(body.string()).optString("code").takeIf { c -> c.isNotBlank() }
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                        val retryAfter = it.header("Retry-After")?.toLongOrNull()
+                        val gatewayFailure =
+                            TurnExecutionPolicy.httpFailure(it.code, errorCode, retryAfter)
+                        return@use RoundResult.Failed(
+                            gatewayFailure.displayMessage,
+                            retryable = gatewayFailure.retryable,
+                        )
                     }
                     GatewayHttpClass.SUCCESS -> Unit
                 }
@@ -1073,9 +1097,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             if (!currentCoroutineContext().isActive) throw CancellationException("Cancelled", failure)
             val elapsedMs = System.currentTimeMillis() - roundStartedMs
             return if (elapsedMs >= budgetMs) {
-                RoundResult.Failed(TurnExecutionPolicy.TURN_DEADLINE_MESSAGE)
+                val gatewayFailure = TurnExecutionPolicy.timeoutFailure()
+                RoundResult.Failed(gatewayFailure.displayMessage, retryable = gatewayFailure.retryable)
             } else {
-                RoundResult.Failed(TurnExecutionPolicy.connectionFailureMessage(failure))
+                val gatewayFailure = TurnExecutionPolicy.transportFailure(failure)
+                RoundResult.Failed(gatewayFailure.displayMessage, retryable = gatewayFailure.retryable)
             }
         } finally {
             if (!recursedForAuthRetry) {
@@ -1155,16 +1181,23 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         turn: TurnState,
         message: String,
         afterActionMessage: String? = null,
+        retryable: Boolean = true,
     ) {
         postAndAwait {
             if (!isCurrent(turn)) return@postAndAwait
             val last = messages.last()
             toolActivityForUi = null
-            if (actionRanMessageIds.contains(turn.assistantId)) {
+            if (actionRanMessageIds.contains(turn.assistantId) || !retryable) {
                 // GW-4: report the actual failure reason, not always a lost
-                // connection, plus that the action was not repeated.
+                // connection, plus that the action was not repeated. A
+                // non-retryable failure with no action ran completes with
+                // the plain reason and offers no futile Retry.
                 val suffix = afterActionMessage?.trim()?.ifBlank { null }
-                    ?: TurnExecutionPolicy.afterActionMessage(message)
+                    ?: if (actionRanMessageIds.contains(turn.assistantId)) {
+                        TurnExecutionPolicy.afterActionMessage(message)
+                    } else {
+                        message
+                    }
                 val content = listOf(last.content, suffix)
                     .filter { it.isNotBlank() }.joinToString("\n\n")
                 replaceLast(last.copy(content = content, status = Status.COMPLETE, note = ""))

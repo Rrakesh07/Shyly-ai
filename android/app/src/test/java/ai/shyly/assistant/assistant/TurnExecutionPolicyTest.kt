@@ -11,7 +11,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 class TurnExecutionPolicyTest {
 
@@ -48,10 +51,12 @@ class TurnExecutionPolicyTest {
             TurnExecutionPolicy.CONNECTION_FAILED_MESSAGE,
             TurnExecutionPolicy.connectionFailureMessage(IOException("Canceled")),
         )
-        // Controlled gateway protocol messages remain useful to the user.
-        assertEquals(
-            "Gateway closed before completing the reply",
-            TurnExecutionPolicy.connectionFailureMessage(IOException("Gateway closed before completing the reply")),
+        // A gateway that closes mid-reply is a temporary service failure,
+        // not a problem with the user's connection.
+        assertTrue(
+            TurnExecutionPolicy.connectionFailureMessage(
+                IOException("Gateway closed before completing the reply"),
+            ).contains("temporarily unavailable"),
         )
     }
 
@@ -147,5 +152,95 @@ class TurnExecutionPolicyTest {
                 IOException(ai.shyly.assistant.StreamLimits.TOO_SLOW_MESSAGE),
             ),
         )
+    }
+
+    @Test
+    fun httpFailuresDistinguishKindRetryableAndHint() {
+        val auth = TurnExecutionPolicy.httpFailure(401)
+        assertEquals(GatewayErrorKind.AUTH_EXPIRED, auth.kind)
+        assertFalse(auth.retryable)
+
+        val limited = TurnExecutionPolicy.httpFailure(429, "rate_limited", retryAfterSeconds = 17)
+        assertEquals(GatewayErrorKind.RATE_LIMITED, limited.kind)
+        assertTrue(limited.retryable)
+        assertTrue(limited.displayMessage.contains("17 seconds"))
+
+        val upstreamTimeout = TurnExecutionPolicy.httpFailure(504, "upstream_timeout")
+        assertEquals(GatewayErrorKind.TIMEOUT, upstreamTimeout.kind)
+        assertTrue(upstreamTimeout.retryable)
+
+        val authTimeout = TurnExecutionPolicy.httpFailure(503, "auth_timeout")
+        assertEquals(GatewayErrorKind.SERVICE_UNAVAILABLE, authTimeout.kind)
+        assertTrue(authTimeout.message.contains("Sign-in"))
+        assertTrue(authTimeout.retryable)
+
+        val unavailable = TurnExecutionPolicy.httpFailure(502, "upstream_unavailable")
+        assertEquals(GatewayErrorKind.SERVICE_UNAVAILABLE, unavailable.kind)
+        assertTrue(unavailable.retryable)
+        assertTrue(unavailable.displayMessage.contains("temporarily"))
+
+        val empty = TurnExecutionPolicy.httpFailure(502, "empty_reply")
+        assertEquals(GatewayErrorKind.EMPTY_REPLY, empty.kind)
+        assertTrue(empty.retryable)
+
+        // Rejected requests must not offer a retry that will fail identically.
+        for (code in listOf(400, 403, 404, 413, 415)) {
+            val rejected = TurnExecutionPolicy.httpFailure(code)
+            assertEquals(GatewayErrorKind.REQUEST_REJECTED, rejected.kind)
+            assertFalse(rejected.retryable)
+        }
+        assertTrue(TurnExecutionPolicy.httpFailure(413).hint.contains("new chat"))
+    }
+
+    @Test
+    fun transportFailuresDistinguishOfflineTimeoutAndGatewayErrors() {
+        val offline = TurnExecutionPolicy.transportFailure(
+            UnknownHostException("Unable to resolve host \"gateway.example\""),
+        )
+        assertEquals(GatewayErrorKind.OFFLINE, offline.kind)
+        assertTrue(offline.retryable)
+        assertFalse(offline.displayMessage.contains("gateway.example"))
+
+        assertEquals(
+            GatewayErrorKind.OFFLINE,
+            TurnExecutionPolicy.transportFailure(ConnectException("Connection refused")).kind,
+        )
+        assertEquals(
+            GatewayErrorKind.TIMEOUT,
+            TurnExecutionPolicy.transportFailure(SocketTimeoutException("timeout")).kind,
+        )
+        val ssl = TurnExecutionPolicy.transportFailure(SSLException("Trust anchor not found"))
+        assertEquals(GatewayErrorKind.PROTOCOL, ssl.kind)
+        assertFalse(ssl.retryable)
+
+        // NDJSON error-event messages are classified, not blamed on the
+        // user's connection.
+        assertEquals(
+            GatewayErrorKind.SERVICE_UNAVAILABLE,
+            TurnExecutionPolicy.transportFailure(IOException("Upstream request failed.")).kind,
+        )
+        assertEquals(
+            GatewayErrorKind.EMPTY_REPLY,
+            TurnExecutionPolicy.transportFailure(IOException(TurnExecutionPolicy.EMPTY_REPLY_MESSAGE)).kind,
+        )
+        assertEquals(
+            GatewayErrorKind.RATE_LIMITED,
+            TurnExecutionPolicy.transportFailure(IOException("Too many requests.")).kind,
+        )
+        assertEquals(
+            GatewayErrorKind.AUTH_EXPIRED,
+            TurnExecutionPolicy.transportFailure(IOException("Valid Firebase sign-in required.")).kind,
+        )
+        assertEquals(
+            GatewayErrorKind.TIMEOUT,
+            TurnExecutionPolicy.transportFailure(
+                IOException("The AI service took too long to reply. Please try again."),
+            ).kind,
+        )
+        val invalidToolCall = TurnExecutionPolicy.transportFailure(
+            IOException("The model returned an invalid tool call."),
+        )
+        assertEquals(GatewayErrorKind.PROTOCOL, invalidToolCall.kind)
+        assertTrue(invalidToolCall.retryable)
     }
 }

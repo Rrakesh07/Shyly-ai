@@ -2,43 +2,66 @@ package ai.shyly.assistant.ui.assistant
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi as LayoutExperimentalApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +72,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -57,22 +81,38 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ai.shyly.assistant.Message
@@ -107,6 +147,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * THE SHYLY AI screen. One assistant, one orb, one conversation.
@@ -116,7 +157,7 @@ import java.util.Locale
  * conversation flows beneath the orb without dominating it. History and
  * settings are secondary glass sheets, never separate destinations.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, LayoutExperimentalApi::class)
 @Composable
 internal fun AssistantScreen(
     uiState: AssistantUiState,
@@ -186,13 +227,15 @@ internal fun AssistantScreen(
 
     // One send rule for keyboard and button alike: a typed turn interrupts
     // listening/speaking deliberately and clears any stale voice error.
-    fun sendTyped() {
-        val prompt = draft.trim()
+    fun sendPrompt(raw: String) {
+        val prompt = raw.trim()
         if (prompt.isEmpty() || uiState.isStreaming || uiState.voiceState == VoiceState.PROCESSING) return
         voiceController.onTypedTurnStarted()
         onSend(prompt)
         draft = ""
     }
+
+    fun sendTyped() = sendPrompt(draft)
 
     LaunchedEffect(voicePreferences) {
         voiceController.updateSettings(
@@ -241,59 +284,169 @@ internal fun AssistantScreen(
         expired = expressiveExpired && expressiveMessageId == lastMessage?.id,
     )
 
+    val reducedMotion = rememberReducedMotion()
+    val imeVisible = WindowInsets.isImeVisible
+    val voiceActive = uiState.voiceState == VoiceState.LISTENING ||
+        uiState.voiceState == VoiceState.SPEAKING ||
+        uiState.voiceState == VoiceState.PAUSED ||
+        uiState.voiceState == VoiceState.PROCESSING
+    // The orb is the identity when the conversation is young or voice is
+    // live, and politely compacts as the conversation (or keyboard) takes
+    // the stage. Springy normally; instant under reduced motion.
+    val orbSize by animateDpAsState(
+        targetValue = orbTargetSizeDp(messages.size, imeVisible, voiceActive).dp,
+        animationSpec = if (reducedMotion) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "orb size",
+    )
+    var entered by remember { mutableStateOf(reducedMotion) }
+    LaunchedEffect(Unit) { entered = true }
+    // Elapsed listening time for the composer indicator.
+    var listeningSeconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.voiceState) {
+        listeningSeconds = 0
+        if (uiState.voiceState == VoiceState.LISTENING) {
+            val startedAt = System.currentTimeMillis()
+            while (true) {
+                kotlinx.coroutines.delay(500)
+                listeningSeconds = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
+            }
+        }
+    }
+    val statusLabel = assistantStatusLabel(uiState, displayEmotion)
+    val statusColor = when (displayEmotion) {
+        OrbEmotion.ERROR -> MaterialTheme.colorScheme.error
+        OrbEmotion.LISTENING, OrbEmotion.SPEAKING, OrbEmotion.HAPPY, OrbEmotion.ACTING ->
+            MaterialTheme.colorScheme.tertiary
+        OrbEmotion.THINKING -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        // Quiet top bar: brand left, minimal controls right.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Floating translucent header: brand left, compact glass controls right.
+        AnimatedVisibility(
+            visible = entered,
+            enter = fadeIn(tween(420)) + slideInVertically(tween(420, easing = FastOutSlowInEasing)) { -it / 2 },
         ) {
-            ShylyBrandLockup(compact = true, modifier = Modifier.padding(start = 12.dp))
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { showHistory = true }) { Text("History") }
-            TextButton(onClick = { showSettings = true }) { Text("Settings") }
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.66f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 8.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ShylyBrandLockup(compact = true)
+                    Spacer(Modifier.weight(1f))
+                    HeaderGlassControl(
+                        label = "History",
+                        contentDescription = "Open conversation history",
+                        glyph = HeaderGlyph.HISTORY,
+                        onClick = { showHistory = true },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    HeaderGlassControl(
+                        label = "Settings",
+                        contentDescription = "Open settings",
+                        glyph = HeaderGlyph.SETTINGS,
+                        onClick = { showSettings = true },
+                    )
+                }
+            }
         }
 
-        // The orb: the identity. Tapping it toggles voice.
+        // Central environment: ambient light, the orb, and live status.
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val glowColor by animateColorAsState(
+                targetValue = when (displayEmotion) {
+                    OrbEmotion.ERROR -> MaterialTheme.colorScheme.error
+                    OrbEmotion.LISTENING, OrbEmotion.SPEAKING -> MaterialTheme.colorScheme.tertiary
+                    OrbEmotion.THINKING, OrbEmotion.ACTING -> MaterialTheme.colorScheme.secondary
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                animationSpec = tween(if (reducedMotion) 0 else 600),
+                label = "ambient glow",
+            )
+            // Ambient light behind the orb; drawn beyond the canvas bounds
+            // so it never inflates the layout.
+            Canvas(Modifier.size(orbSize).clearAndSetSemantics { }) {
+                val radius = size.minDimension * 0.82f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = if (voiceActive) 0.26f else 0.16f),
+                            glowColor.copy(alpha = 0.05f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                )
+            }
             ShylyOrb(
                 emotion = displayEmotion,
                 modifier = Modifier
-                    .size(212.dp)
+                    .size(orbSize)
                     .clickable(
                         onClickLabel = voiceTapLabel(uiState.voiceState),
                         role = Role.Button,
                     ) { toggleVoice() }
-                    .semantics {
+                    .semantics(mergeDescendants = true) {
                         contentDescription = "Assistant orb. ${voiceTapLabel(uiState.voiceState)}."
                     },
                 audioLevel = uiState.audioLevel,
             )
         }
-        Text(
-            when {
-                uiState.voiceState == VoiceState.PAUSED -> "Paused"
-                else -> uiState.toolActivity?.let(OrbStateResolver::toolActivityText)
-                    ?: orbStatusText(displayEmotion)
-            },
-            Modifier.fillMaxWidth().padding(top = 2.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.labelLarge,
-            color = when (displayEmotion) {
-                OrbEmotion.ERROR -> MaterialTheme.colorScheme.error
-                OrbEmotion.LISTENING, OrbEmotion.SPEAKING, OrbEmotion.HAPPY, OrbEmotion.ACTING -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
+        // Dynamic status pill, driven by real voice/streaming/tool state.
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.30f)),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    StatusDot(color = statusColor, pulsing = voiceActive || uiState.isStreaming, reducedMotion = reducedMotion)
+                    Text(
+                        statusLabel,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = statusColor,
+                    )
+                }
+            }
+        }
         // The bubble already shows a message note; don't repeat it here.
         if (uiState.lastError.isNotBlank() && uiState.lastError != lastMessage?.note) {
             Text(
                 uiState.lastError,
-                Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp)
+                Modifier.fillMaxWidth().padding(top = 4.dp, start = 24.dp, end = 24.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
             )
         }
 
@@ -316,10 +469,13 @@ internal fun AssistantScreen(
             }
         }
 
-        // Conversation: flows under the orb, glass bubbles, never a separate screen.
+        // Conversation: flows under the orb, never a separate screen.
         if (messages.isEmpty()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             Column(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = maxHeight)
+                    .padding(horizontal = 28.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -330,106 +486,72 @@ internal fun AssistantScreen(
                 )
                 Text(
                     displayNameFromEmail(userEmail),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     "Tap the orb or type below. You can speak English, Hindi or Nepali.",
                     Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    textAlign = TextAlign.Center,
                 )
+                Spacer(Modifier.height(18.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SUGGESTED_PROMPTS.forEach { prompt ->
+                        SuggestionChip(
+                            prompt = prompt,
+                            enabled = !uiState.isStreaming && uiState.voiceState != VoiceState.PROCESSING,
+                            onClick = { sendPrompt(prompt) },
+                        )
+                    }
+                }
+            }
             }
         } else {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                 state = listState,
                 reverseLayout = true,
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+                contentPadding = PaddingValues(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
             ) {
                 items(messages.asReversed(), key = { it.id }) { message ->
                     MessageBubble(
                         message = message,
+                        reducedMotion = reducedMotion,
                         onRetry = if (message.status == Status.INTERRUPTED) onRetry else null,
+                        // Repeat is wired only for the reply the voice layer
+                        // currently holds; older replies get copy only.
+                        onRepeat = if (
+                            message.role == "assistant" &&
+                            message.status != Status.STREAMING &&
+                            message.content.isNotBlank() &&
+                            message.content == uiState.responseText
+                        ) {
+                            { voiceController.playResponse() }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
         }
 
-        // Quiet input bar: text field + mic + send/stop.
-        GlassPanel(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it.take(12_000) },
-                    modifier = Modifier.weight(1f).testTag("assistant-draft"),
-                    placeholder = { Text("Ask or tell SHYLY…") },
-                    supportingText = if (draft.length > 10_000) {
-                        { Text("${draft.length} / 12000 characters") }
-                    } else null,
-                    maxLines = 3,
-                    shape = MaterialTheme.shapes.medium,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { sendTyped() }),
-                )
-                IconButton(
-                    onClick = { toggleVoice() },
-                    enabled = !uiState.isStreaming,
-                    modifier = Modifier.size(48.dp).semantics {
-                        contentDescription = voiceTapLabel(uiState.voiceState)
-                    },
-                ) {
-                    MicGlyph(active = uiState.voiceState == VoiceState.LISTENING)
-                }
-                if (uiState.isStreaming) {
-                    Button(onClick = onStop, modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp)) { Text("Stop") }
-                } else {
-                    val canSend = draft.isNotBlank() && uiState.voiceState != VoiceState.PROCESSING
-                    Button(
-                        enabled = canSend,
-                        onClick = { sendTyped() },
-                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
-                    ) { Text("Send") }
-                }
-            }
-            // Voice-turn controls while SHYLY is speaking (interruptible by design).
-            if (uiState.voiceState == VoiceState.SPEAKING || uiState.voiceState == VoiceState.PAUSED) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    if (uiState.voiceState == VoiceState.SPEAKING) {
-                        OutlinedButton(onClick = voiceController::pauseSpeech) { Text("Pause") }
-                    } else {
-                        OutlinedButton(onClick = voiceController::resumeSpeech) { Text("Resume") }
-                    }
-                    OutlinedButton(onClick = voiceController::stopSpeech) { Text("Stop speaking") }
-                    if (uiState.responseText.isNotBlank()) {
-                        OutlinedButton(onClick = voiceController::playResponse) { Text("Repeat") }
-                    }
-                }
-            } else if (uiState.voiceState == VoiceState.IDLE && uiState.responseText.isNotBlank()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    OutlinedButton(onClick = voiceController::playResponse) { Text("Repeat last reply") }
-                }
-            }
-            if (uiState.voiceState == VoiceState.LISTENING) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                ) {
-                    OutlinedButton(onClick = voiceController::cancelListening) { Text("Cancel") }
-                    Button(onClick = voiceController::stopListening) { Text("Done") }
-                }
-            }
-        }
+        Composer(
+            draft = draft,
+            onDraftChange = { draft = it.take(MAX_DRAFT_CHARS) },
+            uiState = uiState,
+            listeningSeconds = listeningSeconds,
+            reducedMotion = reducedMotion,
+            onSend = { sendTyped() },
+            onStop = onStop,
+            onToggleVoice = { toggleVoice() },
+            voiceController = voiceController,
+        )
         if (storageError.isNotBlank()) {
             Text(
                 storageError,
@@ -517,6 +639,379 @@ private fun ToolConfirmationDialog(
     )
 }
 
+internal const val MAX_DRAFT_CHARS = 12_000
+
+/** Starter prompts in the three languages SHYLY converses in. */
+internal val SUGGESTED_PROMPTS = listOf(
+    "Plan my day in three priorities",
+    "आजको मौसम कस्तो छ?",
+    "मुझे Hindi में एक छोटा अभ्यास दो",
+    "Explain AI in simple words",
+    "नेपालीमा एउटा छोटो कविता सुनाऊ",
+    "Remind me to drink water at 6 pm",
+)
+
+/**
+ * Orb diameter for the current stage: large for an empty conversation or a
+ * live voice turn, compact once the conversation is long or the keyboard
+ * owns the lower half of the screen.
+ */
+internal fun orbTargetSizeDp(messageCount: Int, imeVisible: Boolean, voiceActive: Boolean): Int = when {
+    imeVisible -> 92
+    messageCount >= 6 && !voiceActive -> 104
+    messageCount == 0 || voiceActive -> 208
+    messageCount >= 3 -> 132
+    else -> 156
+}
+
+/** Short, honest status word for the pill under the orb. */
+internal fun assistantStatusLabel(uiState: AssistantUiState, emotion: OrbEmotion): String {
+    val activity = uiState.toolActivity
+    return when {
+    uiState.voiceState == VoiceState.PAUSED -> "Paused"
+    activity != null -> OrbStateResolver.toolActivityText(activity)
+    uiState.voiceState == VoiceState.LISTENING -> "Listening"
+    uiState.voiceState == VoiceState.PROCESSING || uiState.isStreaming -> "Thinking"
+    uiState.voiceState == VoiceState.SPEAKING -> "Speaking"
+    uiState.voiceState == VoiceState.ERROR || emotion == OrbEmotion.ERROR -> "Needs attention"
+    emotion == OrbEmotion.IDLE -> "Ready when you are"
+    else -> orbStatusText(emotion)
+    }
+}
+
+internal fun formatElapsed(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    return "%d:%02d".format(safe / 60, safe % 60)
+}
+
+internal fun matchesHistoryQuery(title: String, query: String): Boolean {
+    val needle = query.trim()
+    return needle.isEmpty() || title.contains(needle, ignoreCase = true)
+}
+
+/** Same reduced-motion signal the orb honours (animator duration scale 0). */
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+private enum class HeaderGlyph { HISTORY, SETTINGS }
+
+@Composable
+private fun HeaderGlassControl(
+    label: String,
+    contentDescription: String,
+    glyph: HeaderGlyph,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp).semantics(mergeDescendants = true) { this.contentDescription = contentDescription },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HeaderGlyphIcon(glyph, MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun HeaderGlyphIcon(glyph: HeaderGlyph, color: Color) {
+    Canvas(Modifier.size(18.dp).clearAndSetSemantics { }) {
+        val stroke = Stroke(width = size.minDimension * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (glyph) {
+            HeaderGlyph.HISTORY -> {
+                // Clock face with hands: conversation history.
+                drawCircle(color, radius = size.minDimension * 0.38f, style = stroke)
+                drawLine(color, center, Offset(center.x, center.y - size.minDimension * 0.24f), stroke.width, StrokeCap.Round)
+                drawLine(color, center, Offset(center.x + size.minDimension * 0.20f, center.y + size.minDimension * 0.10f), stroke.width, StrokeCap.Round)
+            }
+            HeaderGlyph.SETTINGS -> {
+                // Two sliders: settings.
+                val left = size.width * 0.16f
+                val right = size.width * 0.84f
+                listOf(0.34f to 0.62f, 0.66f to 0.38f).forEach { (yFraction, knobFraction) ->
+                    val y = size.height * yFraction
+                    drawLine(color, Offset(left, y), Offset(right, y), stroke.width, StrokeCap.Round)
+                    drawCircle(color, radius = size.minDimension * 0.11f, center = Offset(size.width * knobFraction, y))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusDot(color: Color, pulsing: Boolean, reducedMotion: Boolean) {
+    val transition = rememberInfiniteTransition(label = "status pulse")
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "status dot alpha",
+    )
+    val alpha = if (pulsing && !reducedMotion) pulseAlpha else 1f
+    Box(
+        Modifier.size(8.dp).alpha(alpha).background(color, CircleShape)
+            .clearAndSetSemantics { },
+    )
+}
+
+@Composable
+private fun SuggestionChip(prompt: String, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Ask: $prompt" },
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (enabled) 0.72f else 0.40f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                ),
+            ),
+        ),
+        shadowElevation = 3.dp,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(prompt, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "›",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.clearAndSetSemantics { },
+            )
+        }
+    }
+}
+
+/**
+ * Floating glass composer: input, mic and send/stop share one surface.
+ * Listening shows a pulsing dot, elapsed time and live level bars; the
+ * border lights up on focus; the character counter appears only near the cap.
+ */
+@Composable
+private fun Composer(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    uiState: AssistantUiState,
+    listeningSeconds: Int,
+    reducedMotion: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onToggleVoice: () -> Unit,
+    voiceController: VoiceAssistantController,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val listening = uiState.voiceState == VoiceState.LISTENING
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            listening -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+            focused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        },
+        animationSpec = tween(if (reducedMotion) 0 else 220),
+        label = "composer border",
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(if (focused || listening) 1.5.dp else 1.dp, borderColor),
+        shadowElevation = 12.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            if (listening) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusDot(MaterialTheme.colorScheme.error, pulsing = true, reducedMotion = reducedMotion)
+                    Text(
+                        "Listening · ${formatElapsed(listeningSeconds)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    LevelBars(level = uiState.audioLevel)
+                }
+            } else if (uiState.voiceState == VoiceState.SPEAKING || uiState.voiceState == VoiceState.PAUSED) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusDot(
+                        MaterialTheme.colorScheme.tertiary,
+                        pulsing = uiState.voiceState == VoiceState.SPEAKING,
+                        reducedMotion = reducedMotion,
+                    )
+                    Text(
+                        if (uiState.voiceState == VoiceState.PAUSED) "Paused" else "Speaking",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    LevelBars(level = uiState.audioLevel)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier.weight(1f).testTag("assistant-draft")
+                        .onFocusChanged { focused = it.isFocused },
+                    placeholder = { Text("Ask or tell SHYLY…") },
+                    maxLines = 5,
+                    shape = RoundedCornerShape(20.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                )
+                val micActive = listening
+                Surface(
+                    onClick = onToggleVoice,
+                    enabled = !uiState.isStreaming,
+                    modifier = Modifier.size(48.dp).semantics(mergeDescendants = true) {
+                        contentDescription = voiceTapLabel(uiState.voiceState)
+                    },
+                    shape = CircleShape,
+                    color = when {
+                        micActive -> MaterialTheme.colorScheme.errorContainer
+                        uiState.isStreaming -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    },
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) { MicGlyph(active = micActive) }
+                }
+                if (uiState.isStreaming) {
+                    Button(
+                        onClick = onStop,
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) { Text("Stop") }
+                } else {
+                    val canSend = draft.isNotBlank() && uiState.voiceState != VoiceState.PROCESSING
+                    Button(
+                        enabled = canSend,
+                        onClick = onSend,
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
+                        shape = RoundedCornerShape(18.dp),
+                    ) { Text("Send") }
+                }
+            }
+            if (draft.length > MAX_DRAFT_CHARS - 2_000) {
+                Text(
+                    "${draft.length} / $MAX_DRAFT_CHARS characters",
+                    Modifier.fillMaxWidth().padding(top = 2.dp, end = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (draft.length >= MAX_DRAFT_CHARS) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    textAlign = TextAlign.End,
+                )
+            }
+            // Voice-turn controls while SHYLY is speaking (interruptible by design).
+            if (uiState.voiceState == VoiceState.SPEAKING || uiState.voiceState == VoiceState.PAUSED) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    if (uiState.voiceState == VoiceState.SPEAKING) {
+                        OutlinedButton(onClick = voiceController::pauseSpeech, modifier = Modifier.heightIn(min = 48.dp)) { Text("Pause") }
+                    } else {
+                        OutlinedButton(onClick = voiceController::resumeSpeech, modifier = Modifier.heightIn(min = 48.dp)) { Text("Resume") }
+                    }
+                    OutlinedButton(onClick = voiceController::stopSpeech, modifier = Modifier.heightIn(min = 48.dp)) { Text("Stop speaking") }
+                    if (uiState.responseText.isNotBlank()) {
+                        OutlinedButton(onClick = voiceController::playResponse, modifier = Modifier.heightIn(min = 48.dp)) { Text("Repeat") }
+                    }
+                }
+            } else if (uiState.voiceState == VoiceState.IDLE && uiState.responseText.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    OutlinedButton(onClick = voiceController::playResponse, modifier = Modifier.heightIn(min = 48.dp)) { Text("Repeat last reply") }
+                }
+            }
+            if (listening) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    OutlinedButton(onClick = voiceController::cancelListening, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                    Button(onClick = voiceController::stopListening, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
+                }
+            }
+        }
+    }
+}
+
+/** Five bars scaled by the real microphone/TTS level (0..1). */
+@Composable
+private fun LevelBars(level: Float) {
+    val clamped = level.coerceIn(0f, 1f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clearAndSetSemantics { },
+    ) {
+        listOf(0.35f, 0.65f, 1f, 0.65f, 0.35f).forEach { weight ->
+            val height = (5 + (13 * clamped * weight)).dp
+            Box(
+                Modifier.width(3.dp).height(height)
+                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f + 0.55f * clamped), CircleShape),
+            )
+        }
+    }
+}
+
 private fun voiceTapLabel(voiceState: VoiceState): String = when (voiceState) {
     VoiceState.LISTENING -> "Finish speaking"
     VoiceState.SPEAKING, VoiceState.PAUSED -> "Stop speaking and talk"
@@ -544,63 +1039,273 @@ private fun startListening(
 }
 
 @Composable
-private fun MessageBubble(message: Message, onRetry: (() -> Unit)?) {
+private fun MessageBubble(
+    message: Message,
+    reducedMotion: Boolean,
+    onRetry: (() -> Unit)?,
+    onRepeat: (() -> Unit)?,
+) {
     val user = message.role == "user"
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(0.92f),
-            color = if (user) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.80f),
-            shape = MaterialTheme.shapes.large,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+    // Entrance only for genuinely new messages, so scrolling back through
+    // history does not replay animations; instant under reduced motion.
+    val entrance = remember(message.id) {
+        Animatable(
+            if (reducedMotion || System.currentTimeMillis() - message.createdAt > 4_000) 1f else 0f,
+        )
+    }
+    LaunchedEffect(message.id) {
+        if (entrance.value < 1f) {
+            entrance.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
+        }
+    }
+    val entranceModifier = Modifier
+        .alpha(entrance.value)
+        .offset { IntOffset(0, ((1f - entrance.value) * 14).roundToInt()) }
+
+    if (user) {
+        Row(
+            Modifier.fillMaxWidth().then(entranceModifier),
+            horizontalArrangement = Arrangement.End,
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (user) "You" else "SHYLY AI",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.tertiary,
-                    )
-                    Text(
-                        formatMessageTime(message.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (message.content.isNotEmpty()) {
-                    MarkdownContent(message.content, Modifier.padding(top = 5.dp))
-                }
-                if (message.status == Status.STREAMING) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.86f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                // Asymmetric radii: the tight corner points back to the sender.
+                shape = RoundedCornerShape(
+                    topStart = 24.dp, topEnd = 24.dp, bottomEnd = 6.dp, bottomStart = 24.dp,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                shadowElevation = 4.dp,
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(
-                        Modifier.padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
-                        Text("SHYLY AI is thinking…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                if (message.status == Status.INTERRUPTED) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            message.note.ifBlank { "Response stopped. You can retry." },
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (message.note.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            "You",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        if (onRetry != null) TextButton(onClick = onRetry) { Text("Retry") }
+                        Text(
+                            formatMessageTime(message.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    if (message.content.isNotEmpty()) {
+                        MarkdownContent(message.content, Modifier.padding(top = 4.dp))
+                    }
+                    MessageStatusRows(message, onRetry, reducedMotion)
                 }
-                if (!user && message.content.isNotBlank() && message.status != Status.STREAMING) {
+            }
+        }
+        return
+    }
+
+    // Assistant: typographic, no big card — a small brand marker and text.
+    Row(
+        Modifier.fillMaxWidth().then(entranceModifier),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        BrandMarker()
+        Column(Modifier.weight(1f).padding(top = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "SHYLY AI",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                Text(
+                    formatMessageTime(message.createdAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (message.content.isNotEmpty()) {
+                MarkdownContent(
+                    message.content,
+                    Modifier.padding(top = 4.dp),
+                    bodyStyle = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            MessageStatusRows(message, onRetry, reducedMotion)
+            if (message.content.isNotBlank() && message.status != Status.STREAMING) {
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     CopyResponseButton(message.content)
+                    if (onRepeat != null) {
+                        Surface(
+                            onClick = onRepeat,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                                .semantics(mergeDescendants = true) { contentDescription = "Repeat this reply aloud" },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                RepeatGlyph(MaterialTheme.colorScheme.primary)
+                                Text("Repeat", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** Small gradient orb marker identifying assistant messages. */
+@Composable
+private fun BrandMarker() {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    Canvas(Modifier.size(28.dp).padding(top = 2.dp).clearAndSetSemantics { }) {
+        drawCircle(
+            brush = Brush.linearGradient(listOf(tertiary, primary, secondary)),
+            radius = size.minDimension / 2f,
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.75f),
+            radius = size.minDimension * 0.13f,
+            center = Offset(size.width * 0.36f, size.height * 0.32f),
+        )
+    }
+}
+
+@Composable
+private fun RepeatGlyph(color: Color) {
+    Canvas(Modifier.size(16.dp).clearAndSetSemantics { }) {
+        val stroke = Stroke(width = size.minDimension * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // Circular arrow: arc plus arrowhead.
+        drawArc(
+            color = color,
+            startAngle = -40f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(size.width * 0.14f, size.height * 0.14f),
+            size = Size(size.width * 0.72f, size.height * 0.72f),
+            style = stroke,
+        )
+        val tip = Offset(size.width * 0.82f, size.height * 0.30f)
+        drawPath(
+            Path().apply {
+                moveTo(tip.x - size.width * 0.30f, tip.y - size.height * 0.04f)
+                lineTo(tip.x, tip.y)
+                lineTo(tip.x - size.width * 0.04f, tip.y + size.height * 0.30f)
+            },
+            color,
+            style = stroke,
+        )
+    }
+}
+
+/** Streaming indicator and compact interrupted/error row with Retry. */
+@Composable
+private fun MessageStatusRows(message: Message, onRetry: (() -> Unit)?, reducedMotion: Boolean) {
+    if (message.status == Status.STREAMING) {
+        Row(
+            Modifier.padding(top = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StreamingDots(reducedMotion)
+            Text(
+                if (message.content.isBlank()) "SHYLY AI is thinking…" else "Writing…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+    if (message.status == Status.INTERRUPTED) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.30f)),
+        ) {
+            Row(
+                Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier.size(20.dp).background(MaterialTheme.colorScheme.error, CircleShape)
+                        .clearAndSetSemantics { },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "!",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onError,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    message.note.ifBlank { "Response stopped. You can retry." },
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (message.note.isNotBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    },
+                )
+                if (onRetry != null) {
+                    TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingDots(reducedMotion: Boolean) {
+    val transition = rememberInfiniteTransition(label = "streaming dots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(1050, easing = FastOutSlowInEasing), RepeatMode.Restart),
+        label = "streaming dot phase",
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clearAndSetSemantics { },
+    ) {
+        repeat(3) { index ->
+            val active = !reducedMotion && (phase.toInt() % 3) == index
+            Box(
+                Modifier.size(if (active) 8.dp else 6.dp)
+                    .alpha(if (reducedMotion || active) 1f else 0.35f)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SheetSectionHeader(title: String, modifier: Modifier = Modifier) {
+    Text(
+        title.uppercase(Locale.getDefault()),
+        modifier = modifier.padding(top = 16.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.tertiary,
+        fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
@@ -613,29 +1318,67 @@ private fun HistoryContent(
     onDelete: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val visible = remember(conversations, query) {
+        conversations.filter { matchesHistoryQuery(it.title, query) }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Conversations", style = MaterialTheme.typography.titleLarge)
-                Text(activeTitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(
+                    activeTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Button(onClick = onNew) { Text("New") }
-            TextButton(onClick = onClose) { Text("Close") }
+            Button(onClick = onNew, modifier = Modifier.heightIn(min = 48.dp)) { Text("New") }
+            TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") }
         }
-        Spacer(Modifier.height(10.dp))
-        if (conversations.isEmpty()) {
-            Text(
+        if (conversations.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                    .semantics { contentDescription = "Search conversations" },
+                placeholder = { Text("Search conversations") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        TextButton(onClick = { query = "" }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Clear")
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        when {
+            conversations.isEmpty() -> Text(
                 "Your saved conversations will appear here.",
                 Modifier.padding(vertical = 20.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        } else {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                conversations.forEach { conversation ->
-                    HistoryRow(conversation, onOpen, onRename, onDelete)
+            visible.isEmpty() -> Text(
+                "No conversations match “${query.trim()}”.",
+                Modifier.padding(vertical = 20.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            else -> {
+                SheetSectionHeader(
+                    if (query.isBlank()) "Recent · ${visible.size}" else "Results · ${visible.size}",
+                )
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    visible.forEach { conversation ->
+                        HistoryRow(conversation, onOpen, onRename, onDelete)
+                    }
                 }
             }
         }
@@ -655,17 +1398,46 @@ private fun HistoryRow(
     var editedTitle by remember(conversation.id, conversation.title) { mutableStateOf(conversation.title) }
     Surface(
         onClick = { onOpen(conversation.id) },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Open conversation ${conversation.title}" },
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Gradient initial marker, purely decorative.
+            Box(
+                Modifier.size(38.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
+                            ),
+                        ),
+                        CircleShape,
+                    )
+                    .clearAndSetSemantics { },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    conversation.title.trim().firstOrNull()?.uppercase() ?: "S",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Column(Modifier.weight(1f)) {
-                Text(conversation.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(
+                    conversation.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     formatConversationTime(conversation.updatedAt),
                     Modifier.padding(top = 3.dp),
@@ -674,7 +1446,14 @@ private fun HistoryRow(
                 )
             }
             Box {
-                TextButton(onClick = { menuExpanded = true }) { Text("More") }
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(48.dp).semantics(mergeDescendants = true) {
+                        contentDescription = "More options for ${conversation.title}"
+                    },
+                ) {
+                    Text("•••", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { editedTitle = conversation.title; menuExpanded = false; showRename = true })
                     DropdownMenuItem(text = { Text("Delete") }, onClick = { menuExpanded = false; showDelete = true })
@@ -736,19 +1515,64 @@ private fun SettingsContent(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = onClose) { Text("Close") }
+            TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Close") }
         }
-        Text(userEmail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(14.dp))
-
-        SettingsRow("Appearance", themeMode.title, onShowAppearance)
+        SheetSectionHeader("Account")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(38.dp)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary),
+                            ),
+                            CircleShape,
+                        )
+                        .clearAndSetSemantics { },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        userEmail.trim().firstOrNull()?.uppercase() ?: "S",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        userEmail,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Signed in",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        SheetSectionHeader("Assistant")
+        SettingsRow("Appearance", themeMode.title, SettingsGlyph.APPEARANCE, onShowAppearance)
         SettingsRow(
             "Voice",
             "${voicePreferences.speechRate}× speech rate" + languageSummary(voicePreferences.languageTag),
+            SettingsGlyph.VOICE,
         ) { showVoice = true }
         SettingsRow(
             "Assistant preferences",
             if (personalization.enabled) "Response style preferences are active." else "Off — SHYLY AI does not apply saved preferences.",
+            SettingsGlyph.PREFERENCES,
         ) { showPersonalization = true }
         SettingsRow(
             "Memory",
@@ -756,9 +1580,11 @@ private fun SettingsContent(
                 "Preferred language and ${memory.facts.size} saved fact(s)." +
                     if (memory.facts.size > 12) " The first 12 are included in replies." else ""
             } else "Off — nothing is remembered between conversations.",
+            SettingsGlyph.MEMORY,
         ) { showMemory = true }
 
-        HorizontalDivider(Modifier.padding(vertical = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        SheetSectionHeader("Privacy")
+        HorizontalDivider(Modifier.padding(bottom = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         Text(
             "Voice runs only while SHYLY is in the foreground. SHYLY never listens in the background.",
             style = MaterialTheme.typography.bodySmall,
@@ -823,11 +1649,14 @@ private fun SettingsContent(
     }
 }
 
+private enum class SettingsGlyph { APPEARANCE, VOICE, PREFERENCES, MEMORY }
+
 @Composable
-private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
+private fun SettingsRow(title: String, subtitle: String, glyph: SettingsGlyph, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp).heightIn(min = 56.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "$title. $subtitle" },
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
         border = BorderStroke(1.dp, Brush.linearGradient(listOf(
@@ -835,12 +1664,77 @@ private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
             MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f),
         ))),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.70f), CircleShape)
+                    .clearAndSetSemantics { },
+                contentAlignment = Alignment.Center,
+            ) {
+                SettingsGlyphIcon(glyph, MaterialTheme.colorScheme.primary)
+            }
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.tertiary)
+            Text(
+                "›",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.clearAndSetSemantics { },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsGlyphIcon(glyph: SettingsGlyph, color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = Stroke(width = size.minDimension * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (glyph) {
+            SettingsGlyph.APPEARANCE -> {
+                // Half-filled circle: light/dark appearance.
+                drawCircle(color, radius = size.minDimension * 0.38f, style = stroke)
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                    topLeft = Offset(size.width * 0.12f, size.height * 0.12f),
+                    size = Size(size.width * 0.76f, size.height * 0.76f),
+                )
+            }
+            SettingsGlyph.VOICE -> {
+                // Waveform bars.
+                listOf(0.30f, 0.62f, 0.92f, 0.62f, 0.30f).forEachIndexed { index, fraction ->
+                    val x = size.width * (0.18f + index * 0.16f)
+                    val half = size.height * fraction / 2f
+                    drawLine(color, Offset(x, center.y - half), Offset(x, center.y + half), stroke.width * 1.4f, StrokeCap.Round)
+                }
+            }
+            SettingsGlyph.PREFERENCES -> {
+                // Sliders.
+                listOf(0.32f to 0.66f, 0.68f to 0.36f).forEach { (yFraction, knobFraction) ->
+                    val y = size.height * yFraction
+                    drawLine(color, Offset(size.width * 0.14f, y), Offset(size.width * 0.86f, y), stroke.width, StrokeCap.Round)
+                    drawCircle(color, radius = size.minDimension * 0.11f, center = Offset(size.width * knobFraction, y))
+                }
+            }
+            SettingsGlyph.MEMORY -> {
+                // Sparkle over a dot grid: remembered facts.
+                val path = Path().apply {
+                    moveTo(center.x, size.height * 0.10f)
+                    quadraticBezierTo(center.x, center.y, size.width * 0.90f, center.y)
+                    quadraticBezierTo(center.x, center.y, center.x, size.height * 0.90f)
+                    quadraticBezierTo(center.x, center.y, size.width * 0.10f, center.y)
+                    quadraticBezierTo(center.x, center.y, center.x, size.height * 0.10f)
+                }
+                drawPath(path, color, style = stroke)
+            }
         }
     }
 }
@@ -892,14 +1786,14 @@ private fun VoiceSettingsSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Voice", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Done") }
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
             }
             Text(
-                "SHYLY speaks and listens in English, Hindi and Nepali when your device's speech engine provides them. Auto listens in your preferred or last-used language and always reads each reply in the reply's own language. Choosing a language here fixes listening to it and, when Memory is on, also sets your preferred reply language.",
+                "SHYLY speaks and listens in English, Hindi, Nepali and Bhojpuri when your device's speech engine provides them (Bhojpuri replies may use a Hindi voice if no Bhojpuri voice is installed). Auto listens in your preferred or last-used language and always reads each reply in the reply's own language. Choosing a language here fixes listening to it and, when Memory is on, also sets your preferred reply language.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(14.dp))
+            SheetSectionHeader("Language")
             ExposedDropdownMenuBox(expanded = languageExpanded, onExpandedChange = { languageExpanded = it }) {
                 OutlinedTextField(
                     value = selectedLanguageLabel,
@@ -978,6 +1872,7 @@ private fun VoiceSettingsSheet(
             // Local slider state; persisted once on release instead of a
             // DataStore write per tick.
             var sliderRate by remember(preferences.speechRate) { mutableStateOf(preferences.speechRate) }
+            SheetSectionHeader("Speech")
             Text("Speech rate · ${"%.1f".format(sliderRate)}×")
             Slider(
                 value = sliderRate,
@@ -1032,7 +1927,7 @@ private fun PersonalizationSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Assistant preferences", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
             }
             Text(
                 "Choose what SHYLY AI may remember on this device. Preferences are stored separately for this Firebase account and are off until you opt in.",
@@ -1040,7 +1935,7 @@ private fun PersonalizationSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp).toggleable(
+                Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 56.dp).toggleable(
                     value = draft.enabled,
                     role = Role.Switch,
                     onValueChange = { draft = draft.copy(enabled = it) },
@@ -1119,7 +2014,7 @@ private fun MemorySheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Memory", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
             }
             Text(
                 "Only what you approve here is remembered. Memory is stored on this device for this account, is separate from your chat history, and can be deleted any time. SHYLY never saves facts silently.",
@@ -1127,7 +2022,7 @@ private fun MemorySheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp).toggleable(
+                Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 56.dp).toggleable(
                     value = draft.enabled,
                     role = Role.Switch,
                     onValueChange = { draft = draft.copy(enabled = it) },
@@ -1147,14 +2042,14 @@ private fun MemorySheet(
                     "" -> "Auto (match my message)"
                     else -> AssistantLanguage.fromTag(draft.preferredLanguageTag).displayName
                 },
-                listOf("", "en", "hi", "ne").map { tag ->
+                listOf("", "en", "hi", "ne", "bho").map { tag ->
                     when (tag) {
                         "" -> "Auto (match my message)"
                         else -> AssistantLanguage.fromTag(tag).displayName
                     }
                 },
             ) { label ->
-                val tag = listOf("", "en", "hi", "ne").first { candidate ->
+                val tag = listOf("", "en", "hi", "ne", "bho").first { candidate ->
                     val candidateLabel = when (candidate) {
                         "" -> "Auto (match my message)"
                         else -> AssistantLanguage.fromTag(candidate).displayName
@@ -1163,8 +2058,7 @@ private fun MemorySheet(
                 }
                 draft = draft.copy(preferredLanguageTag = tag)
             }
-            Spacer(Modifier.height(8.dp))
-            Text("Saved facts", style = MaterialTheme.typography.titleSmall)
+            SheetSectionHeader("Saved facts")
             if (draft.facts.isEmpty()) {
                 Text("No facts saved.", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -1269,8 +2163,8 @@ private fun SheetChoice(title: String, selected: String, choices: List<String>, 
     var expanded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box {
-            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.padding(top = 6.dp)) {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(16.dp)) {
                 Text(selected.ifBlank { choices.firstOrNull().orEmpty() }, Modifier.weight(1f))
                 Text("⌄")
             }
