@@ -41,11 +41,11 @@ android {
     namespace = "ai.shyly.assistant"
     compileSdk = 35
     defaultConfig {
-        applicationId = "ai.shyly.assistant"
+        applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 10)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "1.2.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 11)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "1.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")

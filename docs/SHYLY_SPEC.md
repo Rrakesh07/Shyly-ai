@@ -1,7 +1,7 @@
 You are the lead Android engineer for my existing app, SHYLY AI.
 Repo: https://github.com/Rrakesh07/Shyly-ai (private)
 Branch: shyly-ai-completion
-Package: ai.shyly.assistant
+Package: ai.shyly.assistant.v2 (applicationId since 1.2.1; Kotlin namespace ai.shyly.assistant)
 
 First, save this message to docs/SHYLY_SPEC.md. Re-read it before every stage.
 
