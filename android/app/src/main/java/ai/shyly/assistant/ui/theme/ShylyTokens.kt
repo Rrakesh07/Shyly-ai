@@ -14,13 +14,13 @@ import androidx.compose.ui.unit.dp
 internal object ShylyTokens {
     // Brand accents (identical in dark and light; text-safe variants live
     // in the colour schemes, these are for light, glow and gradients).
-    val AccentCyan = Color(0xFF35E0FF)
-    val AccentBlue = Color(0xFF3D7BFF)
-    val AccentViolet = Color(0xFF8B5CFF)
+    val AccentCyan = Color(0xFF22D3EE)
+    val AccentBlue = Color(0xFF38BDF8)
+    val AccentViolet = Color(0xFF818CF8)
     val AccentAmber = Color(0xFFFFB86B) // concerned / error warmth, never alarm red
     val AccentWarm = Color(0xFFFF9E7A)
 
-    val DarkBackground = Color(0xFF070A14)
+    val DarkBackground = Color(0xFF05070D)
     val LightBackground = Color(0xFFF4F6FB)
 
     /** Spacing scale (dp). */
@@ -93,7 +93,7 @@ internal data class ShylyGlassTokens(
 internal val DarkGlass = ShylyGlassTokens(
     isDark = true,
     fillTop = Color.White.copy(alpha = 0.075f),
-    fillBottom = Color(0xFF8B5CFF).copy(alpha = 0.045f),
+    fillBottom = Color(0xFF818CF8).copy(alpha = 0.045f),
     sheetFill = Color(0xFF0D1326).copy(alpha = 0.94f),
     edgeCyan = ShylyTokens.AccentCyan.copy(alpha = 0.38f),
     edgeNeutral = Color.White.copy(alpha = 0.14f),
@@ -109,7 +109,7 @@ internal val LightGlass = ShylyGlassTokens(
     fillBottom = Color.White.copy(alpha = 0.38f),
     sheetFill = Color(0xFFFBFCFF).copy(alpha = 0.96f),
     edgeCyan = Color(0xFF0E7FA8).copy(alpha = 0.34f),
-    edgeNeutral = Color(0xFF3D7BFF).copy(alpha = 0.16f),
+    edgeNeutral = Color(0xFF38BDF8).copy(alpha = 0.16f),
     edgeViolet = ShylyTokens.AccentViolet.copy(alpha = 0.34f),
     topHighlight = Color.White.copy(alpha = 0.85f),
     innerBloom = ShylyTokens.AccentCyan.copy(alpha = 0.14f),

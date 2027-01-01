@@ -23,8 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.shyly.assistant.assistant.OrbEmotion
-import ai.shyly.assistant.ui.orb.MascotOrb
-import ai.shyly.assistant.ui.orb.toMascotMood
+import ai.shyly.assistant.ui.brand.ShylyLogo
 
 /**
  * Icon-only header: a small orb and the SHYLY wordmark on the left,
@@ -49,10 +48,9 @@ internal fun AssistantHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Decorative echo of the hero orb; the hero carries the label.
-            MascotOrb(
-                mood = emotion.toMascotMood(),
-                modifier = Modifier.size(44.dp).clearAndSetSemantics {},
-                audioLevel = audioLevel,
+            ShylyLogo(
+                modifier = Modifier.size(40.dp).clearAndSetSemantics {},
+                animated = emotion != OrbEmotion.IDLE,
             )
             Text(
                 "SHYLY",

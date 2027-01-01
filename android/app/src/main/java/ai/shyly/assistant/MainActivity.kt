@@ -42,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import ai.shyly.assistant.ui.auth.AuthScreen
 import ai.shyly.assistant.ui.auth.AuthUiState
 import ai.shyly.assistant.ui.auth.ConfigurationNotice
@@ -75,11 +76,48 @@ class VoiceHolderViewModel : ViewModel() {
 
 class MainActivity : ComponentActivity() {
     private lateinit var voiceController: VoiceAssistantController
+    private var chatModel: ChatModel? = null
+
+    private fun startSocialSignIn(model: ChatModel, provider: SocialProvider) {
+        val controller = SocialAuthController(this)
+        when (provider) {
+            SocialProvider.GOOGLE -> lifecycleScope.launch {
+                controller.googleIdToken().fold(
+                    onSuccess = { model.signInWithSocial(provider, it) },
+                    onFailure = { model.showAuthError(it.message ?: "Google sign-in failed.") },
+                )
+            }
+            SocialProvider.GITHUB -> lifecycleScope.launch {
+                model.showAuthNotice("Opening GitHub…")
+                controller.githubAccessToken { code ->
+                    model.showAuthNotice("Enter this code on GitHub: $code")
+                }.fold(
+                    onSuccess = { model.signInWithSocial(provider, it) },
+                    onFailure = { model.showAuthError(it.message ?: "GitHub sign-in failed.") },
+                )
+            }
+            SocialProvider.FACEBOOK -> controller.startFacebook().onFailure {
+                model.showAuthError(it.message ?: "Facebook sign-in failed.")
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleFacebookReturn(intent)
+    }
+
+    private fun handleFacebookReturn(intent: Intent?) {
+        val token = SocialAuthPolicy.facebookTokenFrom(intent?.data) ?: return
+        chatModel?.signInWithSocial(SocialProvider.FACEBOOK, token)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val model = ViewModelProvider(this)[ChatModel::class.java]
+        val model = ViewModelProvider(this)[ChatModel::class.java].also { chatModel = it }
+        handleFacebookReturn(intent)
         val themeModel = ViewModelProvider(this)[ThemeViewModel::class.java]
         val voicePreferencesModel = ViewModelProvider(this)[VoicePreferencesViewModel::class.java]
         val voiceHolder = ViewModelProvider(this)[VoiceHolderViewModel::class.java]
@@ -136,6 +174,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onForgotPassword = model::forgotPassword,
                             onModeChanged = model::clearAuthError,
+                            onSocial = { provider -> startSocialSignIn(model, provider) },
                         )
                         else -> AssistantApp(
                             model = model,

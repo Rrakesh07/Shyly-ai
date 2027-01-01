@@ -25,6 +25,8 @@ internal data class FirebaseUserSession(
     val localId: String,
     val refreshToken: String = "",
     val expiresAtEpochMs: Long = 0L,
+    val email: String = "",
+    val displayName: String = "",
 ) {
     /** True when the ID token is expired or within [skewMs] of expiring. */
     fun needsRefresh(nowMs: Long, skewMs: Long = SessionRefreshPolicy.REFRESH_SKEW_MS): Boolean =
@@ -60,6 +62,55 @@ internal class FirebaseAuthApi(
 
     fun signUp(email: String, password: String, callback: (FirebaseUserSession?, String?) -> Unit): Call =
         authenticate("accounts:signUp", email, password, callback)
+
+    /**
+     * Firebase signInWithIdp: exchange a provider credential for a Firebase
+     * session. Google uses an ID token; GitHub/Facebook use an access
+     * token. The provider must be enabled in the Firebase console or
+     * Firebase returns OPERATION_NOT_ALLOWED, surfaced honestly below.
+     */
+    fun signInWithIdp(
+        provider: SocialProvider,
+        credential: String,
+        callback: (FirebaseUserSession?, String?) -> Unit,
+    ): Call {
+        val postBody = SocialAuthPolicy.postBody(provider, credential)
+        val payload = JSONObject()
+            .put("postBody", postBody)
+            .put("requestUri", "http://localhost")
+            .put("returnIdpCredential", true)
+            .put("returnSecureToken", true)
+        val url = baseUrl.newBuilder().addPathSegment("accounts:signInWithIdp")
+            .addQueryParameter("key", apiKey).build()
+        val call = client.newCall(
+            Request.Builder().url(url)
+                .post(payload.toString().toRequestBody("application/json".toMediaType())).build(),
+        )
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                callback(null, "Couldn't connect. Check your internet connection and try again.")
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        val json = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+                        if (!it.isSuccessful) {
+                            null to SocialAuthPolicy.readableError(
+                                provider,
+                                json?.optJSONObject("error")?.optString("message").orEmpty(),
+                            )
+                        } else {
+                            val session = parseAuthResponse(json, nowMs())
+                            if (session == null) null to "Firebase returned an incomplete sign-in response. Please try again."
+                            else session to null
+                        }
+                    }
+                }.getOrElse { null to "Couldn't read Firebase's response. Please try again." }
+                callback(result.first, result.second)
+            }
+        })
+        return call
+    }
 
     /**
      * Sends Firebase's password-reset email (accounts:sendOobCode). The
@@ -241,6 +292,8 @@ internal class FirebaseAuthApi(
                 localId = localId,
                 refreshToken = json.optString("refreshToken"),
                 expiresAtEpochMs = SessionRefreshPolicy.expiresAt(nowMs, parseExpiresIn(json.opt("expiresIn"))),
+                email = json.optString("email"),
+                displayName = json.optString("displayName"),
             )
         }
 

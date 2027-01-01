@@ -16,6 +16,12 @@ require(Regex("https://[a-zA-Z0-9.-]+/v1/chat|http://127\\.0\\.0\\.1:[0-9]+/v1/c
     "Expected SHYLY_DEBUG_CHAT_URL to be HTTPS /v1/chat or http://127.0.0.1:<port>/v1/chat"
 }
 val firebaseKey = providers.environmentVariable("SHYLY_FIREBASE_CLIENT_KEY").orElse("").get()
+// Social login client IDs (public identifiers, not secrets). Empty until
+// each provider is enabled in Firebase; the app then shows a setup-needed
+// message instead of faking sign-in. See docs/SOCIAL_LOGIN.md.
+val googleWebClientId = providers.environmentVariable("SHYLY_GOOGLE_WEB_CLIENT_ID").orElse("").get()
+val githubClientId = providers.environmentVariable("SHYLY_GITHUB_CLIENT_ID").orElse("").get()
+val facebookAppId = providers.environmentVariable("SHYLY_FACEBOOK_APP_ID").orElse("").get()
 require(Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
 require(firebaseKey.isEmpty() || Regex("[A-Za-z0-9_-]{16,100}").matches(firebaseKey)) { "Invalid Firebase public client key format" }
 val signingFields = listOf("SHYLY_KEYSTORE_PATH", "SHYLY_KEY_ALIAS", "SHYLY_STORE_PASSWORD", "SHYLY_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
@@ -44,14 +50,17 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 52)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "5.2.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 60)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "6.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 5.0 bundled ML Kit native brains: ship arm64 (modern phones,
         // incl. Rakesh's Nothing Phone) instead of 4 ABIs at 200MB+.
         ndk { abiFilters += listOf("arm64-v8a") }
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
+        buildConfigField("String", "FACEBOOK_APP_ID", "\"$facebookAppId\"")
     }
     if (hasSigning) signingConfigs.create("production") {
         storeFile = file(requireNotNull(signingFields[0]))
@@ -113,6 +122,7 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.6.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
     // ML Kit poms request lifecycle as type=aar; 2.8.x KMP redirect artifacts
     // duplicate classes with -android variants, so pin the classic AAR line.
 
@@ -120,6 +130,10 @@ dependencies {
     // @Preview annotations in main sources (auth/appearance previews).
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Google sign-in via Credential Manager (idToken -> Firebase REST).
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // Shyly 5.0 on-device brains (bundled ML Kit models/native libs).
     // OCR + vision for screen reading, language/smart-reply/entity for
     // messages, translate engine for EN/HI/NE. Models ship in the APK.

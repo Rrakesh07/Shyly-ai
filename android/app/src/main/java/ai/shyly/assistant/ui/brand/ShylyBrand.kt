@@ -14,8 +14,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ai.shyly.assistant.assistant.OrbEmotion
-import ai.shyly.assistant.ui.orb.ShylyOrb
 import ai.shyly.assistant.ui.theme.LocalShylyGlass
 import ai.shyly.assistant.ui.theme.ShylyTokens
 
@@ -33,7 +31,7 @@ internal fun ShylyBrandLockup(
     val dark = LocalShylyGlass.current.isDark
     // The orb canvas includes its halo, so it is sized a little larger
     // than the old flat mark for the sphere itself to read clearly.
-    val orbSize = if (compact) 38.dp else 62.dp
+    val orbSize = if (compact) 34.dp else 52.dp
     val wordSize = if (compact) 18.sp else 25.sp
     // Accent gradient for "AI"; text-safe scheme colours on light.
     val aiBrush = Brush.linearGradient(
@@ -53,10 +51,7 @@ internal fun ShylyBrandLockup(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
     ) {
-        ShylyOrb(
-            emotion = OrbEmotion.IDLE,
-            modifier = Modifier.size(orbSize),
-        )
+ShylyLogo(modifier = Modifier.size(orbSize))
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

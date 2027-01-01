@@ -1,30 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Shyly AI 2.0.0 monochrome (themed icon): liquid-glass ring silhouette
-     with the three soundwave bars, matching shyly_icon_foreground. -->
+<!-- Shyly 6.0 monochrome: S ribbon + spark silhouette. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M54,27 A27,27 0,1 0,54 81 A27,27 0,1 0,54 27 Z"
-        android:strokeColor="#000000"
-        android:strokeLineCap="round"
-        android:strokeWidth="6" />
-    <path
-        android:pathData="M41,46 L41,62"
-        android:strokeColor="#000000"
-        android:strokeLineCap="round"
-        android:strokeWidth="7" />
-    <path
-        android:pathData="M54,39 L54,69"
-        android:strokeColor="#000000"
-        android:strokeLineCap="round"
-        android:strokeWidth="7" />
-    <path
-        android:pathData="M67,46 L67,62"
-        android:strokeColor="#000000"
-        android:strokeLineCap="round"
-        android:strokeWidth="7" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="@android:color/transparent"
+        android:pathData="M70,36 C62,27 40,27 38,40 C36,52 72,52 70,66 C68,79 46,80 38,71"
+        android:strokeColor="#000000" android:strokeLineCap="round" android:strokeWidth="11" />
+    <path android:fillColor="#000000"
+        android:pathData="M82,18 L84.5,25 L91,27.5 L84.5,30 L82,37 L79.5,30 L73,27.5 L79.5,25 Z" />
 </vector>

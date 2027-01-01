@@ -189,6 +189,37 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     fun signIn(email: String, password: String) = authenticate(email, password, createAccount = false)
     fun signUp(email: String, password: String) = authenticate(email, password, createAccount = true)
     fun clearAuthError() { loginError = ""; authNotice = "" }
+    fun showAuthNotice(message: String) { authNotice = message; loginError = "" }
+    fun showAuthError(message: String) { loginError = message; authNotice = "" }
+
+    /** Exchanges a Google/GitHub/Facebook credential for a Firebase session. */
+    fun signInWithSocial(provider: SocialProvider, credential: String) {
+        if (signingIn) return
+        if (BuildConfig.FIREBASE_KEY.isEmpty()) {
+            loginError = "Firebase Authentication isn't configured for this app."; return
+        }
+        restoreJob?.cancel(); restoringSession = false
+        signingIn = true; loginError = ""; authNotice = "Signing in with ${provider.label}…"
+        lateinit var call: Call
+        call = authApi.signInWithIdp(provider, credential) { session, error ->
+            main.post {
+                if (loginCall !== call) return@post
+                loginCall = null; authNotice = ""
+                if (session == null) {
+                    signingIn = false
+                    loginError = error ?: "${provider.label} sign-in failed. Please try again."
+                } else {
+                    val email = session.email.ifBlank { "${provider.label} account" }
+                    persistSession(email, session)
+                    val slot = accountStorageSlot(session.localId)
+                    val accountPrefs = getApplication<Application>()
+                        .getSharedPreferences(accountPreferencesName(session.localId), 0)
+                    loadAccount(slot, accountPrefs, email, session)
+                }
+            }
+        }
+        loginCall = call
+    }
 
     /** Sends a Firebase password-reset email for [email]. */
     fun forgotPassword(email: String) {

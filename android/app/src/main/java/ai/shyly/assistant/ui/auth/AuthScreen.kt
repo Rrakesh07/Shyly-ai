@@ -82,12 +82,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ai.shyly.assistant.assistant.OrbEmotion
+import ai.shyly.assistant.SocialProvider
 import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.ui.brand.ShylyBrandLockup
 import ai.shyly.assistant.ui.components.GlassPanel
 import ai.shyly.assistant.ui.components.ShylyBackdrop
-import ai.shyly.assistant.ui.orb.ShylyOrb
+import ai.shyly.assistant.ui.brand.ShylyLogo
 import ai.shyly.assistant.ui.settings.AppearanceDialog
 import ai.shyly.assistant.ui.theme.ShylyTheme
 
@@ -121,6 +121,7 @@ internal fun AuthScreen(
     onSubmit: (email: String, password: String, createAccount: Boolean) -> Boolean,
     onForgotPassword: (email: String) -> Unit,
     onModeChanged: () -> Unit,
+    onSocial: (SocialProvider) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var email by rememberSaveable { mutableStateOf("") }
@@ -198,14 +199,7 @@ internal fun AuthScreen(
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ShylyOrb(
-                        emotion = if (errors.isValid || notice != null) {
-                            OrbEmotion.HAPPY
-                        } else {
-                            OrbEmotion.IDLE
-                        },
-                        modifier = Modifier.size(if (compactHeight) 108.dp else 152.dp),
-                    )
+                    ShylyLogo(modifier = Modifier.size(if (compactHeight) 84.dp else 112.dp))
                     ShylyWordmark()
                     if (!compactHeight) {
                         Spacer(Modifier.height(4.dp))
@@ -236,6 +230,19 @@ internal fun AuthScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(22.dp))
+
+                    SocialButtons(enabled = !state.signingIn, onSocial = onSocial)
+                    Spacer(Modifier.height(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                        Text(
+                            "  or continue with email  ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    }
+                    Spacer(Modifier.height(18.dp))
 
                     OutlinedTextField(
                         value = email,
@@ -423,7 +430,7 @@ internal fun ConfigurationNotice(modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            ShylyOrb(emotion = OrbEmotion.IDLE, modifier = Modifier.size(124.dp))
+            ShylyLogo(modifier = Modifier.size(104.dp))
             Spacer(Modifier.height(8.dp))
             ShylyBrandLockup(showTagline = true)
             Spacer(Modifier.height(26.dp))
@@ -842,5 +849,73 @@ private fun ConfigurationNoticeLightPreview() {
 private fun ConfigurationNoticeDarkPreview() {
     ShylyTheme(ShylyThemeMode.DARK) {
         ShylyBackdrop { ConfigurationNotice() }
+    }
+}
+
+/** Premium social sign-in row: Google, GitHub, Facebook. */
+@Composable
+private fun SocialButtons(enabled: Boolean, onSocial: (SocialProvider) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SocialButton(SocialProvider.GOOGLE, enabled, onSocial)
+        SocialButton(SocialProvider.GITHUB, enabled, onSocial)
+        SocialButton(SocialProvider.FACEBOOK, enabled, onSocial)
+    }
+}
+
+@Composable
+private fun SocialButton(provider: SocialProvider, enabled: Boolean, onSocial: (SocialProvider) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.material3.OutlinedButton(
+        onClick = { onSocial(provider) },
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("social-${provider.name.lowercase()}"),
+        shape = RoundedCornerShape(16.dp),
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            containerColor = colors.surface.copy(alpha = 0.55f),
+            contentColor = colors.onSurface,
+        ),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        SocialGlyph(provider, Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Text("Continue with ${provider.label}", style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/** Simple original brand glyphs drawn on Canvas (no copied logo assets). */
+@Composable
+private fun SocialGlyph(provider: SocialProvider, modifier: Modifier = Modifier) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier) {
+        val s = size.minDimension; val c = Offset(size.width/2, size.height/2)
+        when (provider) {
+            SocialProvider.GOOGLE -> {
+                // Four-colour G ring with opening + bar
+                val cols = listOf(Color(0xFFEA4335), Color(0xFFFBBC05), Color(0xFF34A853), Color(0xFF4285F4))
+                cols.forEachIndexed { i, col ->
+                    drawArc(col, startAngle = -50f + i*90f, sweepAngle = 82f, useCenter = false,
+                        topLeft = Offset(c.x-s*0.42f, c.y-s*0.42f), size = Size(s*0.84f, s*0.84f),
+                        style = Stroke(width = s*0.17f, cap = StrokeCap.Butt))
+                }
+                drawLine(Color(0xFF4285F4), Offset(c.x, c.y), Offset(c.x+s*0.44f, c.y), strokeWidth = s*0.17f)
+            }
+            SocialProvider.GITHUB -> {
+                // Cat-head silhouette suggestion: circle + ears
+                drawCircle(onSurface, s*0.40f, Offset(c.x, c.y+s*0.06f))
+                drawPath(Path().apply {
+                    moveTo(c.x-s*0.34f, c.y-s*0.18f); lineTo(c.x-s*0.40f, c.y-s*0.46f); lineTo(c.x-s*0.10f, c.y-s*0.30f); close()
+                    moveTo(c.x+s*0.34f, c.y-s*0.18f); lineTo(c.x+s*0.40f, c.y-s*0.46f); lineTo(c.x+s*0.10f, c.y-s*0.30f); close()
+                }, onSurface)
+            }
+            SocialProvider.FACEBOOK -> {
+                drawCircle(Color(0xFF1877F2), s*0.46f, c)
+                // white f stem + crossbar
+                drawLine(Color.White, Offset(c.x+s*0.08f, c.y+s*0.34f), Offset(c.x+s*0.08f, c.y-s*0.30f), strokeWidth = s*0.15f, cap = StrokeCap.Round)
+                drawLine(Color.White, Offset(c.x-s*0.10f, c.y-s*0.02f), Offset(c.x+s*0.22f, c.y-s*0.02f), strokeWidth = s*0.13f, cap = StrokeCap.Round)
+                drawArc(Color.White, startAngle = 180f, sweepAngle = 120f, useCenter = false,
+                    topLeft = Offset(c.x-s*0.02f, c.y-s*0.44f), size = Size(s*0.34f, s*0.34f),
+                    style = Stroke(width = s*0.14f, cap = StrokeCap.Round))
+            }
+        }
     }
 }

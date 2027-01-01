@@ -44,10 +44,10 @@ class ShylyTokensTest {
 
     @Test
     fun brandAccentsAndBackgroundsMatchMasterPrompt() {
-        assertEquals(Color(0xFF35E0FF), ShylyTokens.AccentCyan)
-        assertEquals(Color(0xFF3D7BFF), ShylyTokens.AccentBlue)
-        assertEquals(Color(0xFF8B5CFF), ShylyTokens.AccentViolet)
-        assertEquals(Color(0xFF070A14), ShylyTokens.DarkBackground)
+        assertEquals(Color(0xFF22D3EE), ShylyTokens.AccentCyan)
+        assertEquals(Color(0xFF38BDF8), ShylyTokens.AccentBlue)
+        assertEquals(Color(0xFF818CF8), ShylyTokens.AccentViolet)
+        assertEquals(Color(0xFF05070D), ShylyTokens.DarkBackground)
         assertEquals(Color(0xFFF4F6FB), ShylyTokens.LightBackground)
     }
 
