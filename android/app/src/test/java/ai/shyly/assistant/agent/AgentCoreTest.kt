@@ -55,3 +55,4 @@ class AgentCoreTest {
         assertTrue(budget.next("x")); assertTrue(budget.next("y")); assertFalse(budget.next("z"))
     }
 }
+// 5.0 additions are in AgentPremiumTest.kt

@@ -868,12 +868,12 @@ fun CommandHubSettingsScreen(
                 SectionLabel("AGENT HANDS")
                 Spacer(Modifier.height(6.dp))
                 ToggleRow(
-                    "Agent Hands", "Let Shyly tap, type and scroll for you. Banking, payment and password screens stay blocked.",
+                    "Agent Hands 5.0", "Vision + OCR eyes, tap, type and scroll for you. Banking, payment and password screens stay blocked.",
                     prefs.agentHandsEnabled, onAgentHandsChange,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Then tap Accessibility settings below, open Installed apps, choose SHYLY AI and turn it on. A Stop pill shows while Shyly acts. Calls and messages always ask first.",
+                    "Then tap Accessibility settings below, open Installed apps, choose SHYLY AI and turn it on. A Stop pill shows while Shyly acts. Calls and messages always ask first. On-device brains: OCR, vision, language, smart replies, translate. Wake word is not faked: set Shyly as default assistant and use the assistant gesture.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

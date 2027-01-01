@@ -36,6 +36,11 @@ internal sealed interface AgentTask {
     data object ReadScreen : AgentTask { override val title = "Read screen" }
     data class Global(val action: String) : AgentTask { override val title = "System action" }
     data class SettingsToggle(val panel: String, val label: String) : AgentTask { override val title = "Settings" }
+    data class TranslateText(val text: String, val target: String) : AgentTask { override val title = "Translate" }
+    data class DetectLanguage(val text: String) : AgentTask { override val title = "Language check" }
+    data class SmartReplies(val text: String) : AgentTask { override val title = "Smart replies" }
+    data object VisionRead : AgentTask { override val title = "Vision read screen" }
+    data object LearnedSkills : AgentTask { override val title = "Learned skills" }
 }
 
 internal object AgentPlanner {
@@ -70,6 +75,18 @@ internal object AgentPlanner {
         Regex("""^youtube\s+(?:search\s+and\s+play|play)\s+(.+)$""").find(t)?.let {
             return AgentTask.YoutubePlay(clean(it.groupValues[1]))
         }
+        // On-device brains (5.0): translate / language / smart replies / vision
+        Regex("""^(?:translate)\s+(.+?)\s+(?:to|in)\s+(hindi|nepali|english|bhojpuri)$""").find(t)?.let {
+            return AgentTask.TranslateText(originalTail(original, it.groupValues[1]), it.groupValues[2])
+        }
+        Regex("""^(?:what language is|detect language(?: of)?)\s+(.+)$""").find(t)?.let {
+            return AgentTask.DetectLanguage(originalTail(original, it.groupValues[1]))
+        }
+        Regex("""^(?:smart repl(?:y|ies)(?: for)?|suggest repl(?:y|ies)(?: for)?)\s+(.+)$""").find(t)?.let {
+            return AgentTask.SmartReplies(originalTail(original, it.groupValues[1]))
+        }
+        if (t in setOf("vision read screen", "see screen with vision", "ocr screen", "read screen with ocr")) return AgentTask.VisionRead
+        if (t in setOf("learned skills", "what skills have you learned", "show learned skills", "my skills")) return AgentTask.LearnedSkills
         // Settings toggles
         Regex("""^turn\s+(on|off)\s+(wi-?fi|bluetooth|mobile data|data|do not disturb|dnd)$""").find(t)?.let {
             val panel = when (it.groupValues[2]) {
@@ -158,4 +175,59 @@ internal data class ScreenSnapshot(
 ) {
     fun signature(): String = (packageName.orEmpty()) + "|" + texts.take(40).joinToString("|").lowercase()
     fun contains(text: String): Boolean = texts.any { it.contains(text, ignoreCase = true) }
+}
+
+
+/** One OCR/vision element with screen bounds, for ranked tapping. */
+internal data class VisionElement(
+    val text: String,
+    val left: Int, val top: Int, val right: Int, val bottom: Int,
+    val confidence: Float = 1f,
+) {
+    val centerX: Int get() = (left + right) / 2
+    val centerY: Int get() = (top + bottom) / 2
+    val area: Long get() = (right - left).coerceAtLeast(0).toLong() * (bottom - top).coerceAtLeast(0)
+}
+
+internal object ElementRanker {
+    /** Best element for [query]: exact > prefix > contains, then confidence, then size. */
+    fun best(query: String, elements: List<VisionElement>): VisionElement? {
+        val q = query.lowercase().trim()
+        if (q.isEmpty()) return null
+        return elements.filter { it.text.isNotBlank() && it.area > 0 }
+            .map { e ->
+                val t = e.text.lowercase().trim()
+                val score = when {
+                    t == q -> 100f
+                    t.startsWith(q) -> 80f
+                    t.contains(q) -> 60f
+                    q.split(" ").any { it.length > 2 && t.contains(it) } -> 30f
+                    else -> 0f
+                } + e.confidence * 5f + minOf(e.area / 20000f, 5f)
+                e to score
+            }
+            .filter { it.second > 10f }
+            .maxByOrNull { it.second }?.first
+    }
+}
+
+/** A locally learned successful flow. Stored on-device only. */
+internal data class LearnedSkill(val title: String, val steps: List<String>, val successes: Int = 1) {
+    fun encode(): String = listOf(title, successes.toString()).joinToString("\t") +
+        "\t" + steps.joinToString(" > ") { it.replace("\t", " ").replace("\n", " ") }
+    companion object {
+        fun decode(line: String): LearnedSkill? {
+            val parts = line.split("\t")
+            if (parts.size < 3) return null
+            return LearnedSkill(parts[0], parts[2].split(" > ").filter { it.isNotBlank() },
+                parts[1].toIntOrNull() ?: 1)
+        }
+        fun merge(existing: List<LearnedSkill>, title: String, steps: List<String>): List<LearnedSkill> {
+            val found = existing.firstOrNull { it.title.equals(title, true) }
+            val updated = if (found == null) LearnedSkill(title, steps)
+                else found.copy(steps = steps.ifEmpty { found.steps }, successes = found.successes + 1)
+            return (existing.filterNot { it.title.equals(title, true) } + updated)
+                .sortedByDescending { it.successes }.take(30)
+        }
+    }
 }

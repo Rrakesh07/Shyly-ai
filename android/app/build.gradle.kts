@@ -44,9 +44,12 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 40)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "4.0.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 50)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "5.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // 5.0 bundled ML Kit native brains: ship arm64 (modern phones,
+        // incl. Rakesh's Nothing Phone) instead of 4 ABIs at 200MB+.
+        ndk { abiFilters += listOf("arm64-v8a") }
         buildConfigField("String", "CHAT_URL", "\"$gateway\"")
         buildConfigField("String", "FIREBASE_KEY", "\"$firebaseKey\"")
     }
@@ -91,6 +94,14 @@ android {
 kapt {
     arguments { arg("room.schemaLocation", "$projectDir/schemas") }
 }
+configurations.configureEach {
+    resolutionStrategy.force(
+        "androidx.lifecycle:lifecycle-runtime:2.6.2",
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.6.2",
+        "androidx.lifecycle:lifecycle-viewmodel:2.6.2",
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2",
+    )
+}
 dependencies {
     val bom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(bom)
@@ -101,11 +112,24 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
-    implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.6.2")
+    // ML Kit poms request lifecycle as type=aar; 2.8.x KMP redirect artifacts
+    // duplicate classes with -android variants, so pin the classic AAR line.
+
     implementation("androidx.compose.material3:material3")
     // @Preview annotations in main sources (auth/appearance previews).
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Shyly 5.0 on-device brains (bundled ML Kit models/native libs).
+    // OCR + vision for screen reading, language/smart-reply/entity for
+    // messages, translate engine for EN/HI/NE. Models ship in the APK.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:object-detection:17.0.2")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mlkit:language-id:17.0.6")
+    implementation("com.google.mlkit:smart-reply:17.0.4")
+    implementation("com.google.mlkit:entity-extraction:16.0.0-beta6")
+    implementation("com.google.mlkit:translate:17.0.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

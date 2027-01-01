@@ -20,9 +20,15 @@ import ai.shyly.assistant.agent.AgentRuntime
 import ai.shyly.assistant.agent.AgentSafety
 import ai.shyly.assistant.agent.ScreenSnapshot
 import kotlin.math.max
+import android.graphics.Bitmap
+import android.hardware.HardwareBuffer
+import android.view.Display
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * Shyly Agent Hands (4.0). Opt-in only: the user enables this service in
+ * Shyly Agent Hands (5.0, vision + OCR fallback). Opt-in only: the user enables this service in
  * Settings > Accessibility and turns Agent Hands on in Shyly settings.
  *
  * It reads the visible window tree only to find/tap/type what the user
@@ -199,6 +205,44 @@ class ShylyAccessibilityService : AccessibilityService() {
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
+    /** Tap an exact screen point (OCR/vision element centre). Safety-gated. */
+    internal fun tapPoint(x: Int, y: Int, longPress: Boolean = false): Boolean {
+        if (safetyBlock() != null) return false
+        if (x < 0 || y < 0) return false
+        return gestureTap(x.toFloat(), y.toFloat(), if (longPress) 650L else 90L)
+    }
+
+    /**
+     * Screenshot for on-device OCR (Android 11+ accessibility API).
+     * The bitmap never leaves the phone. Null when unavailable/blocked.
+     */
+    internal suspend fun screenshotBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (safetyBlock() != null) return null
+        return suspendCancellableCoroutine { cont ->
+            runCatching {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    Executors.newSingleThreadExecutor(),
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val buffer: HardwareBuffer = result.hardwareBuffer
+                            val bitmap = runCatching {
+                                Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                                    ?.copy(Bitmap.Config.ARGB_8888, false)
+                            }.getOrNull()
+                            runCatching { buffer.close() }
+                            if (cont.isActive) cont.resume(bitmap)
+                        }
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    },
+                )
+            }.onFailure { if (cont.isActive) cont.resume(null) }
+        }
+    }
+
     // ------------------------------------------------------------- stop pill
 
     internal fun showStopPill() {
@@ -206,7 +250,7 @@ class ShylyAccessibilityService : AccessibilityService() {
         runCatching {
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val pill = TextView(this).apply {
-                text = "■  Stop Shyly"
+                text = "✦ SHYLY  ·  ■ Stop"
                 textSize = 15f
                 setTextColor(0xFFFFFFFF.toInt())
                 setPadding(44, 26, 44, 26)

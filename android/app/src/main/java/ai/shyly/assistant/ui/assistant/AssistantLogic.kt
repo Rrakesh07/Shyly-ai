@@ -20,9 +20,9 @@ internal fun greetingForHour(hour: Int): String = when (hour) {
 
 /** At most three suggestions, shown in one horizontally scrollable row. */
 internal fun suggestionChips(hour: Int): List<String> = when (hour) {
-    in 5..11 -> listOf("Plan my day", "Explain something simply", "Help me write a message")
-    in 17..23, in 0..4 -> listOf("Help me wind down", "Summarise an idea for me", "Teach me something new")
-    else -> listOf("Explain something simply", "Help me write a message", "Give me an idea")
+    in 5..11 -> listOf("Play lofi song", "Read screen", "Plan my day")
+    in 17..23, in 0..4 -> listOf("Play lofi song", "Vision read screen", "Help me wind down")
+    else -> listOf("Play lofi song", "Read screen", "Translate hello to Hindi")
 }.take(3)
 
 /** The latest exchange shown as captions under the orb. */
@@ -60,7 +60,7 @@ internal fun orbSizeDp(
     availableHeightDp: Int = Int.MAX_VALUE,
 ): Int {
     var size = when {
-        messageCount == 0 -> 220
+        messageCount == 0 -> 248
         voiceActive && messageCount <= 2 -> 184
         messageCount <= 2 -> 176
         messageCount <= 6 -> 128

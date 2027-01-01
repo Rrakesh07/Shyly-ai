@@ -772,7 +772,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (agentTask != null && agentHandsReady()) return runAgentTask(clean, agentTask)
         if (agentTask is AgentTask.TapText || agentTask is AgentTask.TypeText ||
             agentTask is AgentTask.Scroll || agentTask is AgentTask.Swipe ||
-            agentTask is AgentTask.ReadScreen || agentTask is AgentTask.Global) {
+            agentTask is AgentTask.ReadScreen || agentTask is AgentTask.Global ||
+            agentTask is AgentTask.TranslateText || agentTask is AgentTask.DetectLanguage ||
+            agentTask is AgentTask.SmartReplies || agentTask is AgentTask.LearnedSkills) {
             return runAgentTask(clean, agentTask)
         }
         val parsed = CommandParser.parse(clean)
@@ -808,7 +810,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 val executor = AgentExecutor(getApplication<Application>()) { label, details ->
                     awaitToolConfirmation(ToolConfirmationRequest("agent_hands", label, details))
                 }
-                val text = if (!agentHandsReady() && task !is AgentTask.Global) {
+                val brainOnly = task is AgentTask.TranslateText || task is AgentTask.DetectLanguage ||
+                    task is AgentTask.SmartReplies || task is AgentTask.LearnedSkills
+                val text = if (!agentHandsReady() && task !is AgentTask.Global && !brainOnly) {
                     "Turn on Agent Hands first: Shyly Settings > Agent Hands on, then Accessibility settings > Installed apps > SHYLY AI > On. Then ask again."
                 } else {
                     executor.run(task)

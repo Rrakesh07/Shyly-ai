@@ -26,12 +26,33 @@ internal class AgentExecutor(
     private val device = DeviceActionExecutor(appContext)
     private val guard = AgentLoopGuard()
     private var step = 0
+    private val skillSteps = mutableListOf<String>()
 
     suspend fun run(task: AgentTask): String {
+        currentTitle = task.title
+        val brainOnly = task is AgentTask.TranslateText || task is AgentTask.DetectLanguage ||
+            task is AgentTask.SmartReplies || task is AgentTask.LearnedSkills
         val service = ShylyAccessibilityService.service()
-            ?: return "Agent Hands is not on yet. Settings > Accessibility > Installed apps > SHYLY AI > On, then try again."
+        if (service == null && !brainOnly) {
+            return "Agent Hands is not on yet. Settings > Accessibility > Installed apps > SHYLY AI > On, then try again."
+        }
         AgentRuntime.begin(task.title)
-        service.showStopPill()
+        service?.showStopPill()
+        if (service == null) {
+            return try {
+                withTimeoutOrNull(TASK_TIMEOUT_MS) {
+                    when (task) {
+                        is AgentTask.TranslateText -> translate(task)
+                        is AgentTask.DetectLanguage -> detectLanguage(task)
+                        is AgentTask.SmartReplies -> smartReplies(task)
+                        is AgentTask.LearnedSkills -> learnedSkills()
+                        else -> finish(AgentPhase.BLOCKED, "Agent Hands is not on yet.")
+                    }
+                } ?: finish(AgentPhase.BLOCKED, "That took too long, so I stopped.")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                AgentRuntime.finish(AgentPhase.STOPPED, "Stopped."); throw cancelled
+            }
+        }
         return try {
             withTimeoutOrNull(TASK_TIMEOUT_MS) { execute(task, service) }
                 ?: finish(AgentPhase.BLOCKED, "That took too long, so I stopped. Nothing else was tapped.")
@@ -41,19 +62,24 @@ internal class AgentExecutor(
         } catch (failure: Exception) {
             finish(AgentPhase.BLOCKED, "Agent task failed: " + (failure.message ?: "unknown error"))
         } finally {
-            service.hideStopPill()
+            service?.hideStopPill()
         }
     }
 
     private fun finish(phase: AgentPhase, message: String): String {
+        if (phase == AgentPhase.DONE && currentTitle.isNotBlank()) {
+            runCatching { AgentSkillStore(appContext).recordSuccess(currentTitle, skillSteps) }
+        }
         AgentRuntime.finish(phase, message)
         return message
     }
+    private var currentTitle: String = ""
 
     private suspend fun step(phase: AgentPhase, detail: String, signature: String): Boolean {
         if (AgentRuntime.stopRequested) return false
         step++
         if (!guard.next(signature)) return false
+        skillSteps += detail
         AgentRuntime.step(phase, detail, step)
         return true
     }
@@ -97,6 +123,11 @@ internal class AgentExecutor(
             is AgentTask.ReadScreen -> readScreen(service)
             is AgentTask.Global -> global(task)
             is AgentTask.SettingsToggle -> settingsToggle(task, service)
+            is AgentTask.TranslateText -> translate(task)
+            is AgentTask.DetectLanguage -> detectLanguage(task)
+            is AgentTask.SmartReplies -> smartReplies(task)
+            is AgentTask.VisionRead -> visionRead(service)
+            is AgentTask.LearnedSkills -> learnedSkills()
         }
     }
 
@@ -175,7 +206,16 @@ internal class AgentExecutor(
         val before = service.snapshot()
         if (!step(AgentPhase.ACTING, "Tapping \"${task.text}\"…", "tap-" + task.text)) return stopped()
         if (!service.tapText(task.text, task.longPress)) {
-            return finish(AgentPhase.BLOCKED, "I could not find \"${task.text}\" on this screen. Nothing was tapped.")
+            // Vision fallback: screenshot -> on-device OCR -> ranked element -> tap centre.
+            if (!step(AgentPhase.SEEING, "Not in the tree. Reading screen with vision…", "tap-ocr")) return stopped()
+            val bitmap = service.screenshotBitmap()
+            val element = bitmap?.let {
+                val vision = VisionBrain.readBitmap(it)
+                ElementRanker.best(task.text, vision.elements)
+            }
+            if (element == null || !service.tapPoint(element.centerX, element.centerY, task.longPress)) {
+                return finish(AgentPhase.BLOCKED, "I could not find \"${task.text}\" on this screen, even with vision. Nothing was tapped.")
+            }
         }
         delay(800)
         val after = service.snapshot()
@@ -238,5 +278,64 @@ internal class AgentExecutor(
         else finish(AgentPhase.BLOCKED, "Settings is open, but I could not find the ${task.label} switch. Toggle it yourself.")
     }
 
-    companion object { const val TASK_TIMEOUT_MS = 60_000L }
+    private suspend fun visionRead(service: ShylyAccessibilityService): String {
+        if (!step(AgentPhase.SEEING, "Seeing screen with vision…", "vision")) return stopped()
+        blocked(service)?.let { return finish(AgentPhase.BLOCKED, it) }
+        val bitmap = service.screenshotBitmap()
+            ?: return finish(AgentPhase.BLOCKED, "Vision screenshot is not available on this phone/Android version. Try: read screen.")
+        val vision = VisionBrain.readBitmap(bitmap)
+        val texts = vision.elements.map { it.text }.filter { it.length in 2..60 }.distinct().take(16)
+        val seen = (vision.labels + vision.objects).distinct().take(5)
+        if (texts.isEmpty() && seen.isEmpty()) {
+            return finish(AgentPhase.BLOCKED, "Vision could not read this screen.")
+        }
+        val parts = mutableListOf<String>()
+        if (texts.isNotEmpty()) parts += "Text: " + texts.joinToString(" • ")
+        if (seen.isNotEmpty()) parts += "I see: " + seen.joinToString(", ")
+        return finish(AgentPhase.DONE, parts.joinToString("\n"))
+    }
+
+    private suspend fun translate(task: AgentTask.TranslateText): String {
+        if (!step(AgentPhase.THINKING, "Translating on-device…", "translate")) return stopped()
+        return runCatching { VisionBrain.translate(task.text, task.target) }
+            .fold(
+                onSuccess = { out ->
+                    val note = if (task.target in setOf("bhojpuri", "nepali")) " (Hindi, closest supported offline)" else ""
+                    finish(AgentPhase.DONE, out + note)
+                },
+                onFailure = {
+                    finish(AgentPhase.BLOCKED,
+                        "Offline translate needs its language pack once on Wi-Fi. Connect Wi-Fi and try again.")
+                },
+            )
+    }
+
+    private suspend fun detectLanguage(task: AgentTask.DetectLanguage): String {
+        if (!step(AgentPhase.THINKING, "Checking language on-device…", "lang")) return stopped()
+        val lang = VisionBrain.detectLanguage(task.text)
+        val found = VisionBrain.entities(task.text)
+        val extra = if (found.isEmpty()) "" else " I found: " + found.joinToString(", ") + "."
+        return finish(AgentPhase.DONE, "That looks like $lang.$extra")
+    }
+
+    private suspend fun smartReplies(task: AgentTask.SmartReplies): String {
+        if (!step(AgentPhase.THINKING, "Making smart replies on-device…", "smart")) return stopped()
+        val replies = VisionBrain.smartReplies(task.text)
+        return if (replies.isEmpty()) finish(AgentPhase.BLOCKED, "No smart reply for that text.")
+        else finish(AgentPhase.DONE, "Smart replies:\n" + replies.joinToString("\n") { "• $it" })
+    }
+
+    private suspend fun learnedSkills(): String {
+        if (!step(AgentPhase.SEEING, "Checking learned skills…", "skills")) return stopped()
+        val skills = AgentSkillStore(appContext).all()
+        return if (skills.isEmpty()) {
+            finish(AgentPhase.DONE, "No learned skills yet. Ask me to play, message or call, and I will learn the flow.")
+        } else {
+            finish(AgentPhase.DONE, "Learned skills:\n" + skills.take(8).joinToString("\n") {
+                "• ${it.title} — worked ${it.successes} time(s)"
+            })
+        }
+    }
+
+    companion object { const val TASK_TIMEOUT_MS = 90_000L }
 }
