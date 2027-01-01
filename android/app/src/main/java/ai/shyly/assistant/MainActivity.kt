@@ -28,6 +28,7 @@ import ai.shyly.assistant.ui.screens.WelcomeScreen
 import ai.shyly.assistant.data.preferences.AssistantPrefs
 import ai.shyly.assistant.data.preferences.AssistantPrefsRepository
 import ai.shyly.assistant.live.LiveKeyStore
+import ai.shyly.assistant.agent.AgentBrainStore
 import ai.shyly.assistant.service.ShylyAccessibilityService
 import ai.shyly.assistant.tools.DeviceActionExecutor
 import android.app.KeyguardManager
@@ -244,6 +245,11 @@ private fun AssistantApp(
     var hubMessage by remember { mutableStateOf("") }
     var liveKeyDraft by remember { mutableStateOf("") }
     val liveKeyStore = remember { LiveKeyStore(context) }
+    val agentBrainStore = remember { AgentBrainStore(context) }
+    var agentBrainUse by remember { mutableStateOf(agentBrainStore.useOpenRouter) }
+    var agentBrainUrl by remember { mutableStateOf(agentBrainStore.url) }
+    var agentBrainModel by remember { mutableStateOf(agentBrainStore.model) }
+    var agentBrainKeyDraft by remember { mutableStateOf("") }
     if (!assistantPrefs.onboardingDone) {
         WelcomeScreen(onStart = { scope.launch { prefsRepo.setOnboardingDone(true) } })
         return
@@ -338,6 +344,27 @@ private fun AssistantApp(
                 onLiveApiKeyChange = { v ->
                     liveKeyDraft = v
                     if (v.isBlank()) liveKeyStore.clear() else liveKeyStore.store(v)
+                },
+                agentBrainUseOpenRouter = agentBrainUse,
+                onAgentBrainUseOpenRouterChange = { v ->
+                    agentBrainUse = v
+                    agentBrainStore.useOpenRouter = v
+                    if (!v) agentBrainKeyDraft = ""
+                },
+                agentBrainUrl = agentBrainUrl,
+                onAgentBrainUrlChange = { v ->
+                    agentBrainUrl = v
+                    agentBrainStore.url = v
+                },
+                agentBrainModel = agentBrainModel,
+                onAgentBrainModelChange = { v ->
+                    agentBrainModel = v
+                    agentBrainStore.model = v
+                },
+                agentBrainKey = agentBrainKeyDraft,
+                onAgentBrainKeyChange = { v ->
+                    agentBrainKeyDraft = v
+                    if (v.isBlank()) agentBrainStore.clearKey() else agentBrainStore.storeKey(v)
                 },
             )
         },

@@ -55,6 +55,13 @@ import ai.shyly.assistant.agent.AgentExecutor
 import ai.shyly.assistant.agent.AgentPlanner
 import ai.shyly.assistant.agent.AgentRuntime
 import ai.shyly.assistant.agent.AgentTask
+import ai.shyly.assistant.agent.AgentBrainStore
+import ai.shyly.assistant.agent.AgentLang
+import ai.shyly.assistant.agent.GatewayBrain
+import ai.shyly.assistant.agent.OpenRouterBrain
+import ai.shyly.assistant.agent.PhoneControlService
+import ai.shyly.assistant.agent.ShylyAgent
+import ai.shyly.assistant.agent.ShylyAgentTools
 import ai.shyly.assistant.data.preferences.AssistantPrefsRepository
 import ai.shyly.assistant.service.ShylyAccessibilityService
 import ai.shyly.assistant.tools.CommandParser
@@ -779,6 +786,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         val parsed = CommandParser.parse(clean)
         if (parsed != null) return runLocalCommand(clean, parsed)
+        // 5.1 Shyly Agent loop (Rakesh's Agent code): explicit "agent …"
+        // or multi-step in-app tasks run the 20-step LLM tool loop when
+        // Agent Hands is on. Deterministic fast-paths above win first.
+        if (agentHandsReady() && ShylyAgentTools.looksLikeAgentTask(clean)) {
+            return runAgentLoop(clean)
+        }
         return requestReply(messages + Message("user", clean))
     }
 
@@ -831,6 +844,65 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     ))
                 }
             } finally {
+                if (turnToken == token) activeTurn = null
+            }
+        }
+        return true
+    }
+
+    /**
+     * 5.1 agent loop turn: Gemini gateway brain by default, optional
+     * OpenRouter brain from Settings (encrypted key). Confirmations go
+     * through the same premium Shyly dialog as every sensitive action.
+     */
+    private fun runAgentLoop(clean: String): Boolean {
+        val owner = accountId ?: return false
+        val conversationId = activeConversationId ?: return false
+        val assistant = Message("assistant", "", Status.STREAMING)
+        responseTextForUi = ""
+        messages = messages + Message("user", clean) + assistant
+        refreshUiState()
+        val snapshot = messages
+        launchPersistence(snapshot, conversationId, refreshConversations = true) {
+            repository.beginTurn(owner, conversationId, snapshot.dropLast(1), assistant, null)
+        }
+        val token = ++turnToken
+        activeActionTurnId = assistant.id
+        activeTurn = viewModelScope.launch {
+            PhoneControlService.confirmHandler = { label, details ->
+                awaitToolConfirmation(ToolConfirmationRequest("shyly_agent", label, details))
+            }
+            try {
+                val app = getApplication<Application>()
+                val store = AgentBrainStore(app)
+                val brain = if (store.openRouterReady()) {
+                    OpenRouterBrain(store.url, store.model, store.loadKey().orEmpty())
+                } else {
+                    ensureFreshToken(force = false)
+                    GatewayBrain(tokenProvider = { this@ChatModel.token.takeIf { it.isNotBlank() } })
+                }
+                val agent = ShylyAgent(
+                    context = app,
+                    brain = brain,
+                    lang = AgentLang.from(currentLanguage),
+                )
+                val text = agent.run(clean)
+                if (turnToken == token) {
+                    responseTextForUi = text
+                    replaceLast(assistant.copy(content = text, status = Status.COMPLETE, note = ""))
+                }
+            } catch (cancelled: CancellationException) {
+                AgentRuntime.requestStop()
+                throw cancelled
+            } catch (failure: Exception) {
+                if (turnToken == token) {
+                    replaceLast(assistant.copy(
+                        content = "Agent task failed: " + (failure.message ?: "unknown error"),
+                        status = Status.COMPLETE, note = "",
+                    ))
+                }
+            } finally {
+                PhoneControlService.confirmHandler = null
                 if (turnToken == token) activeTurn = null
             }
         }

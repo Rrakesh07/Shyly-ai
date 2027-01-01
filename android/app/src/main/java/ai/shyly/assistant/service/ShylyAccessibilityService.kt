@@ -95,6 +95,81 @@ class ShylyAccessibilityService : AccessibilityService() {
         return out
     }
 
+    // ------------------------------------------------- indexed elements (5.1)
+    // Rakesh's Agent design: read_screen lists items with index numbers,
+    // tap/type_text act on an index. Elements are re-collected on every
+    // read; the cached bounds+label are used only until the next read.
+
+    internal data class IndexedElement(
+        val index: Int,
+        val label: String,
+        val kind: String,
+        val centerX: Int,
+        val centerY: Int,
+        val editable: Boolean,
+    )
+
+    @Volatile
+    private var lastIndexed: List<IndexedElement> = emptyList()
+
+    /** Visible labelled / clickable / editable elements, numbered. */
+    internal fun indexedElements(): List<IndexedElement> {
+        if (safetyBlock() != null) {
+            lastIndexed = emptyList()
+            return emptyList()
+        }
+        val out = mutableListOf<IndexedElement>()
+        for (node in allNodes()) {
+            if (out.size >= 80) break
+            if (node.isPassword) continue
+            val text = label(node)
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (bounds.isEmpty || bounds.width() <= 0 || bounds.height() <= 0) continue
+            val interesting = text.isNotEmpty() || node.isClickable || node.isEditable || node.isScrollable
+            if (!interesting) continue
+            val kind = when {
+                node.isEditable -> "input"
+                node.isScrollable -> "scrollable"
+                node.isClickable -> "button"
+                else -> "text"
+            }
+            out += IndexedElement(
+                index = out.size,
+                label = text.take(90),
+                kind = kind,
+                centerX = bounds.centerX(),
+                centerY = bounds.centerY(),
+                editable = node.isEditable,
+            )
+        }
+        // De-duplicate identical label+centre rows (parent/child mirrors).
+        val deduped = out.distinctBy { it.label.lowercase() + "@" + it.centerX + "," + it.centerY }
+            .mapIndexed { i, e -> e.copy(index = i) }
+        lastIndexed = deduped
+        return deduped
+    }
+
+    internal fun labelAt(index: Int): String =
+        lastIndexed.firstOrNull { it.index == index }?.label.orEmpty()
+
+    internal fun tapIndex(index: Int): Boolean {
+        if (safetyBlock() != null) return false
+        val element = lastIndexed.firstOrNull { it.index == index } ?: return false
+        // Prefer a fresh node tap by label; fall back to the cached centre.
+        if (element.label.isNotBlank() && tapText(element.label)) return true
+        return gestureTap(element.centerX.toFloat(), element.centerY.toFloat(), 90L)
+    }
+
+    internal fun typeAtIndex(index: Int, text: String): Boolean {
+        if (safetyBlock() != null) return false
+        val element = lastIndexed.firstOrNull { it.index == index } ?: return false
+        if (!element.editable) return false
+        gestureTap(element.centerX.toFloat(), element.centerY.toFloat(), 90L)
+        return typeText(text)
+    }
+
+    internal fun isBlockedNow(): Boolean = safetyBlock() != null
+
     private fun safetyBlock(): String? {
         val snap = snapshot()
         return AgentSafety.blockReason(snap.packageName, snap.texts)
@@ -259,7 +334,7 @@ class ShylyAccessibilityService : AccessibilityService() {
                     setColor(0xE60B1226.toInt())
                     setStroke(3, 0xFF35E0FF.toInt())
                 }
-                setOnClickListener { AgentRuntime.requestStop() }
+                setOnClickListener { ai.shyly.assistant.agent.PhoneControlService.requestStopFromPill() }
             }
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,

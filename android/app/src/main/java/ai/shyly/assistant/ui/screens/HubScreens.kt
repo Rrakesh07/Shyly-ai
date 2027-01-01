@@ -770,6 +770,14 @@ fun CommandHubSettingsScreen(
     onLiveEnabledChange: (Boolean) -> Unit,
     liveApiKey: String,
     onLiveApiKeyChange: (String) -> Unit,
+    agentBrainUseOpenRouter: Boolean = false,
+    onAgentBrainUseOpenRouterChange: (Boolean) -> Unit = {},
+    agentBrainUrl: String = "",
+    onAgentBrainUrlChange: (String) -> Unit = {},
+    agentBrainModel: String = "",
+    onAgentBrainModelChange: (String) -> Unit = {},
+    agentBrainKey: String = "",
+    onAgentBrainKeyChange: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
 ) {
@@ -868,7 +876,7 @@ fun CommandHubSettingsScreen(
                 SectionLabel("AGENT HANDS")
                 Spacer(Modifier.height(6.dp))
                 ToggleRow(
-                    "Agent Hands 5.0", "Vision + OCR eyes, tap, type and scroll for you. Banking, payment and password screens stay blocked.",
+                    "Agent Hands 5.1", "Vision + OCR eyes, tap, type and scroll for you. Say \"agent open YouTube and search lofi\" for the 20-step agent loop. Banking, payment and password screens stay blocked.",
                     prefs.agentHandsEnabled, onAgentHandsChange,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -876,6 +884,51 @@ fun CommandHubSettingsScreen(
                     "Then tap Accessibility settings below, open Installed apps, choose SHYLY AI and turn it on. A Stop pill shows while Shyly acts. Calls and messages always ask first. On-device brains: OCR, vision, language, smart replies, translate. Wake word is not faked: set Shyly as default assistant and use the assistant gesture.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Staggered(46, reducedMotion) {
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                SectionLabel("AGENT BRAIN (OPTIONAL)")
+                Spacer(Modifier.height(6.dp))
+                ToggleRow(
+                    "Use my OpenRouter brain",
+                    "Off = Shyly Gemini gateway (no key needed). On = your OpenRouter key and model drive the agent loop.",
+                    agentBrainUseOpenRouter, onAgentBrainUseOpenRouterChange,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = agentBrainUrl,
+                    onValueChange = onAgentBrainUrlChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = agentBrainUseOpenRouter,
+                    label = { Text("API URL") },
+                    placeholder = { Text("https://openrouter.ai/api/v1/chat/completions") },
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = agentBrainModel,
+                    onValueChange = onAgentBrainModelChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = agentBrainUseOpenRouter,
+                    label = { Text("Model") },
+                    placeholder = { Text("Model name from OpenRouter") },
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = agentBrainKey,
+                    onValueChange = onAgentBrainKeyChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = agentBrainUseOpenRouter,
+                    label = { Text("API key") },
+                    placeholder = { Text("Paste your key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    supportingText = {
+                        Text("Masked. Stored encrypted on this phone, never shown or shared.")
+                    },
                 )
             }
         }
