@@ -378,6 +378,8 @@ internal fun AssistantScreen(
                 overflow = TextOverflow.Ellipsis,
             )
 
+            AgentStepCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp))
+
             // One small error line with Retry; the caption already shows a
             // message note, so that text is never repeated here.
             AnimatedVisibility(

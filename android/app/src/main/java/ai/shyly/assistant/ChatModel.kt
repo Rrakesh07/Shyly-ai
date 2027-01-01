@@ -39,7 +39,6 @@ import ai.shyly.assistant.tools.ToolActivity
 import ai.shyly.assistant.tools.ToolCallRequest
 import ai.shyly.assistant.tools.ToolConfirmationCoordinator
 import ai.shyly.assistant.tools.ToolConfirmationDeadlines
-import ai.shyly.assistant.tools.ToolConfirmationRequest
 import ai.shyly.assistant.tools.ToolExecutionPhase
 import ai.shyly.assistant.tools.ToolOutcomeKind
 import ai.shyly.assistant.tools.ToolPipeline
@@ -52,7 +51,14 @@ import ai.shyly.assistant.tools.AndroidUrlOpener
 import ai.shyly.assistant.tools.AndroidDialerLauncher
 import ai.shyly.assistant.tools.AndroidAlarmLauncher
 import ai.shyly.assistant.tools.DeviceActionExecutor
+import ai.shyly.assistant.agent.AgentExecutor
+import ai.shyly.assistant.agent.AgentPlanner
+import ai.shyly.assistant.agent.AgentRuntime
+import ai.shyly.assistant.agent.AgentTask
+import ai.shyly.assistant.data.preferences.AssistantPrefsRepository
+import ai.shyly.assistant.service.ShylyAccessibilityService
 import ai.shyly.assistant.tools.CommandParser
+import ai.shyly.assistant.tools.ToolConfirmationRequest
 import ai.shyly.assistant.tools.ParsedCommand
 import ai.shyly.assistant.tools.OpenMeteoWeatherClient
 import ai.shyly.assistant.tools.GatewayTranslationClient
@@ -759,9 +765,72 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         // On-device phone commands run locally first: they work even when
         // the AI provider is down, and confirmation still goes through the
         // same pipeline gate as gateway tool calls.
+        // Agent Hands fast-paths (YouTube tap-to-play, WhatsApp send,
+        // call + SIM, tap/type/scroll) run only when the user turned
+        // Agent Hands on AND enabled the accessibility service.
+        val agentTask = AgentPlanner.parse(clean)
+        if (agentTask != null && agentHandsReady()) return runAgentTask(clean, agentTask)
+        if (agentTask is AgentTask.TapText || agentTask is AgentTask.TypeText ||
+            agentTask is AgentTask.Scroll || agentTask is AgentTask.Swipe ||
+            agentTask is AgentTask.ReadScreen || agentTask is AgentTask.Global) {
+            return runAgentTask(clean, agentTask)
+        }
         val parsed = CommandParser.parse(clean)
         if (parsed != null) return runLocalCommand(clean, parsed)
         return requestReply(messages + Message("user", clean))
+    }
+
+
+    private fun agentHandsReady(): Boolean {
+        val app = getApplication<Application>()
+        if (!ShylyAccessibilityService.isConnected()) return false
+        // DataStore value is mirrored synchronously for the send() gate.
+        return runCatching {
+            app.getSharedPreferences("shyly_agent_gate", 0).getBoolean("agent_hands", false)
+        }.getOrDefault(false)
+    }
+
+    private fun runAgentTask(clean: String, task: AgentTask): Boolean {
+        val owner = accountId ?: return false
+        val conversationId = activeConversationId ?: return false
+        val assistant = Message("assistant", "", Status.STREAMING)
+        responseTextForUi = ""
+        messages = messages + Message("user", clean) + assistant
+        refreshUiState()
+        val snapshot = messages
+        launchPersistence(snapshot, conversationId, refreshConversations = true) {
+            repository.beginTurn(owner, conversationId, snapshot.dropLast(1), assistant, null)
+        }
+        val token = ++turnToken
+        activeActionTurnId = assistant.id
+        activeTurn = viewModelScope.launch {
+            try {
+                val executor = AgentExecutor(getApplication<Application>()) { label, details ->
+                    awaitToolConfirmation(ToolConfirmationRequest("agent_hands", label, details))
+                }
+                val text = if (!agentHandsReady() && task !is AgentTask.Global) {
+                    "Turn on Agent Hands first: Shyly Settings > Agent Hands on, then Accessibility settings > Installed apps > SHYLY AI > On. Then ask again."
+                } else {
+                    executor.run(task)
+                }
+                if (turnToken == token) {
+                    replaceLast(assistant.copy(content = text, status = Status.COMPLETE, note = ""))
+                }
+            } catch (cancelled: CancellationException) {
+                AgentRuntime.requestStop()
+                throw cancelled
+            } catch (failure: Exception) {
+                if (turnToken == token) {
+                    replaceLast(assistant.copy(
+                        content = "Agent task failed: " + (failure.message ?: "unknown error"),
+                        status = Status.COMPLETE, note = "",
+                    ))
+                }
+            } finally {
+                if (turnToken == token) activeTurn = null
+            }
+        }
+        return true
     }
 
     private fun runLocalCommand(clean: String, parsed: ParsedCommand): Boolean {

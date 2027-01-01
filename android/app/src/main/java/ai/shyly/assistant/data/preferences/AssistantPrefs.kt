@@ -46,6 +46,7 @@ data class AssistantPrefs(
     val amoled: Boolean = false,
     val onboardingDone: Boolean = false,
     val liveEnabled: Boolean = false,
+    val agentHandsEnabled: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_GLASS_BLUR: Float = 24f
@@ -72,6 +73,7 @@ class AssistantPrefsRepository(private val dataStore: DataStore<Preferences>) {
     private val amoledKey = booleanPreferencesKey("assistant_amoled")
     private val onboardingDoneKey = booleanPreferencesKey("assistant_onboarding_done")
     private val liveEnabledKey = booleanPreferencesKey("assistant_live_enabled")
+    private val agentHandsKey = booleanPreferencesKey("assistant_agent_hands")
 
     val prefs: Flow<AssistantPrefs> = dataStore.data
         .catch { error ->
@@ -90,6 +92,7 @@ class AssistantPrefsRepository(private val dataStore: DataStore<Preferences>) {
                 amoled = values[amoledKey] ?: false,
                 onboardingDone = values[onboardingDoneKey] ?: false,
                 liveEnabled = values[liveEnabledKey] ?: false,
+                agentHandsEnabled = values[agentHandsKey] ?: false,
             )
         }
 
@@ -118,4 +121,6 @@ class AssistantPrefsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setOnboardingDone(value: Boolean) = edit { it[onboardingDoneKey] = value }
 
     suspend fun setLiveEnabled(value: Boolean) = edit { it[liveEnabledKey] = value }
+
+    suspend fun setAgentHandsEnabled(value: Boolean) = edit { it[agentHandsKey] = value }
 }

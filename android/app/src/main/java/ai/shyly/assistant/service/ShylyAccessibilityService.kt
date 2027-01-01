@@ -1,26 +1,38 @@
 package ai.shyly.assistant.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
+import ai.shyly.assistant.agent.AgentRuntime
+import ai.shyly.assistant.agent.AgentSafety
+import ai.shyly.assistant.agent.ScreenSnapshot
+import kotlin.math.max
 
 /**
- * Accessibility service used ONLY for system global actions (back, home,
- * recents, notifications, quick settings, lock screen) when the user
- * explicitly asks SHYLY to perform them.
+ * Shyly Agent Hands (4.0). Opt-in only: the user enables this service in
+ * Settings > Accessibility and turns Agent Hands on in Shyly settings.
  *
- * Privacy contract, mirrored in res/xml/accessibility_service_config.xml:
- * `canRetrieveWindowContent=false`, and [onAccessibilityEvent] deliberately
- * ignores every event. This service never reads screen content, text,
- * passwords, or other apps' windows.
- *
- * The user must enable it manually in Settings > Accessibility > Installed
- * apps > SHYLY AI. Until then every action helper returns false.
+ * It reads the visible window tree only to find/tap/type what the user
+ * asked for, verifies after acting, and refuses banking/payment/password
+ * screens (see AgentSafety). Password fields are never read or typed into.
+ * A floating Stop pill is shown while a task runs.
  */
 class ShylyAccessibilityService : AccessibilityService() {
+
+    private var stopPill: View? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -28,34 +40,211 @@ class ShylyAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally ignored: global actions only, no content reading.
+        // No passive collection: the tree is read only during a user task.
     }
 
-    override fun onInterrupt() {
-        // Nothing to interrupt; no feedback is produced.
-    }
+    override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        hideStopPill()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        hideStopPill()
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ snapshot
+
+    internal fun snapshot(): ScreenSnapshot {
+        val root = rootInActiveWindow ?: return ScreenSnapshot(null, emptyList())
+        val texts = mutableListOf<String>()
+        collectTexts(root, texts, depth = 0)
+        return ScreenSnapshot(root.packageName?.toString(), texts.distinct().take(120))
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
+        if (depth > 14 || out.size > 160) return
+        if (!node.isPassword) {
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add)
+        }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectTexts(it, out, depth + 1) }
+        }
+    }
+
+    private fun allNodes(): List<AccessibilityNodeInfo> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 14 || out.size > 400) return
+            out.add(node)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+        return out
+    }
+
+    private fun safetyBlock(): String? {
+        val snap = snapshot()
+        return AgentSafety.blockReason(snap.packageName, snap.texts)
+    }
+
+    private fun label(node: AccessibilityNodeInfo): String =
+        (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
+
+    private fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        repeat(6) {
+            val c = current ?: return null
+            if (c.isClickable && c.isEnabled) return c
+            current = c.parent
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------- actions
+
+    /** Tap the best node whose text/content-desc matches [text]. */
+    internal fun tapText(text: String, longPress: Boolean = false): Boolean {
+        if (safetyBlock() != null) return false
+        val query = text.lowercase().trim()
+        val candidates = allNodes().filter { !it.isPassword && label(it).isNotEmpty() }
+        val match = candidates.firstOrNull { label(it).equals(text, ignoreCase = true) }
+            ?: candidates.firstOrNull { label(it).lowercase().contains(query) }
+            ?: return false
+        val target = clickableAncestor(match) ?: match
+        val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+        if (target.performAction(action)) return true
+        val bounds = Rect().also { target.getBoundsInScreen(it) }
+        if (bounds.isEmpty) return false
+        return gestureTap(bounds.centerX().toFloat(), bounds.centerY().toFloat(), if (longPress) 650L else 90L)
+    }
+
+    /** Tap first large clickable result (video row) below the search header. */
+    internal fun tapFirstResult(): Boolean {
+        if (safetyBlock() != null) return false
+        val skip = listOf("search", "home", "shorts", "subscriptions", "library", "you", "sign in")
+        val height = resources.displayMetrics.heightPixels
+        val candidates = allNodes().filter { node ->
+            if (!node.isClickable || !node.isEnabled || node.isPassword) return@filter false
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            val text = label(node).lowercase()
+            bounds.top > height / 6 && bounds.width() > resources.displayMetrics.widthPixels / 2 &&
+                bounds.height() > 90 && skip.none { text == it }
+        }.sortedBy { Rect().also { r -> it.getBoundsInScreen(r) }.top }
+        val target = candidates.firstOrNull() ?: return false
+        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val bounds = Rect().also { target.getBoundsInScreen(it) }
+        return gestureTap(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 90L)
+    }
+
+    /** Type into the focused / first editable non-password field. */
+    internal fun typeText(text: String): Boolean {
+        if (safetyBlock() != null) return false
+        val field = allNodes().firstOrNull { it.isEditable && !it.isPassword && it.isFocused }
+            ?: allNodes().firstOrNull { it.isEditable && !it.isPassword }
+            ?: return false
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    internal fun scroll(down: Boolean): Boolean {
+        if (safetyBlock() != null) return false
+        val scrollable = allNodes().firstOrNull { it.isScrollable }
+        if (scrollable != null) {
+            val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (scrollable.performAction(action)) return true
+        }
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        return if (down) gestureSwipe(x, m.heightPixels * 0.75f, x, m.heightPixels * 0.3f)
+        else gestureSwipe(x, m.heightPixels * 0.3f, x, m.heightPixels * 0.75f)
+    }
+
+    internal fun swipe(direction: String): Boolean {
+        if (safetyBlock() != null) return false
+        val m = resources.displayMetrics
+        val cx = m.widthPixels / 2f; val cy = m.heightPixels / 2f
+        return when (direction.lowercase()) {
+            "left" -> gestureSwipe(m.widthPixels * 0.85f, cy, m.widthPixels * 0.15f, cy)
+            "right" -> gestureSwipe(m.widthPixels * 0.15f, cy, m.widthPixels * 0.85f, cy)
+            "up" -> gestureSwipe(cx, m.heightPixels * 0.8f, cx, m.heightPixels * 0.25f)
+            else -> gestureSwipe(cx, m.heightPixels * 0.25f, cx, m.heightPixels * 0.8f)
+        }
+    }
+
+    private fun gestureTap(x: Float, y: Float, durationMs: Long): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, max(50L, durationMs)))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    private fun gestureSwipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 320L))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    // ------------------------------------------------------------- stop pill
+
+    internal fun showStopPill() {
+        if (stopPill != null) return
+        runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val pill = TextView(this).apply {
+                text = "■  Stop Shyly"
+                textSize = 15f
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(44, 26, 44, 26)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 60f
+                    setColor(0xE60B1226.toInt())
+                    setStroke(3, 0xFF35E0FF.toInt())
+                }
+                setOnClickListener { AgentRuntime.requestStop() }
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = 90
+            }
+            wm.addView(pill, params)
+            stopPill = pill
+        }
+    }
+
+    internal fun hideStopPill() {
+        val pill = stopPill ?: return
+        stopPill = null
+        runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(pill) }
     }
 
     companion object {
         @Volatile
         private var instance: ShylyAccessibilityService? = null
 
-        /** True while the system has this service bound and connected. */
         fun isConnected(): Boolean = instance != null
+        fun service(): ShylyAccessibilityService? = instance
 
-        /**
-         * True if the user has enabled SHYLY in Accessibility settings,
-         * whether or not the service process is currently connected.
-         */
         fun isEnabled(context: Context): Boolean {
             if (instance != null) return true
             val enabled = runCatching {
@@ -75,25 +264,16 @@ class ShylyAccessibilityService : AccessibilityService() {
         }
 
         fun back(): Boolean = perform(AccessibilityService.GLOBAL_ACTION_BACK)
-
         fun home(): Boolean = perform(AccessibilityService.GLOBAL_ACTION_HOME)
-
         fun recents(): Boolean = perform(AccessibilityService.GLOBAL_ACTION_RECENTS)
-
         fun notifications(): Boolean = perform(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-
         fun quickSettings(): Boolean = perform(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-
-        /** Locking needs API 28+; returns false on older devices. */
         fun lockScreen(): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 perform(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
-            } else {
-                false
-            }
+            } else false
 
         private fun perform(action: Int): Boolean =
-            runCatching { instance?.performGlobalAction(action) ?: false }
-                .getOrDefault(false)
+            runCatching { instance?.performGlobalAction(action) ?: false }.getOrDefault(false)
     }
 }

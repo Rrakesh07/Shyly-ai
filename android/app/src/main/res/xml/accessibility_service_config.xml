@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Global actions only (back/home/recents/notifications/quick settings/lock).
-  canRetrieveWindowContent=false is the privacy contract: SHYLY cannot and
-  does not read screen content, text, or passwords through this service.
+  Shyly Agent Hands: only acts during a task the user asked for, with a
+  floating Stop pill. Banking/payment/password screens are refused in code.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_description"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:notificationTimeout="100"
-    android:canRetrieveWindowContent="false"
-    android:canPerformGestures="false" />
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true" />

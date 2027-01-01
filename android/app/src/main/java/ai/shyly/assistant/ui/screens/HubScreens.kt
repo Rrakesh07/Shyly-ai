@@ -764,6 +764,7 @@ fun CommandHubSettingsScreen(
     onAmoledChange: (Boolean) -> Unit,
     onOpenDefaultAssistantSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onAgentHandsChange: (Boolean) -> Unit = {},
     gatewayStatus: String,
     liveEnabled: Boolean,
     onLiveEnabledChange: (Boolean) -> Unit,
@@ -859,6 +860,22 @@ fun CommandHubSettingsScreen(
                 ToggleRow(
                     "AMOLED black", "True-black background for OLED screens.",
                     prefs.amoled, onAmoledChange,
+                )
+            }
+        }
+        Staggered(45, reducedMotion) {
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                SectionLabel("AGENT HANDS")
+                Spacer(Modifier.height(6.dp))
+                ToggleRow(
+                    "Agent Hands", "Let Shyly tap, type and scroll for you. Banking, payment and password screens stay blocked.",
+                    prefs.agentHandsEnabled, onAgentHandsChange,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Then tap Accessibility settings below, open Installed apps, choose SHYLY AI and turn it on. A Stop pill shows while Shyly acts. Calls and messages always ask first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

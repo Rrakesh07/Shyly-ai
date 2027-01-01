@@ -236,6 +236,10 @@ private fun AssistantApp(
     val prefsRepo = remember { AssistantPrefsRepository(context) }
     val assistantPrefs by prefsRepo.prefs.collectAsState(initial = AssistantPrefs())
     val executor = remember { DeviceActionExecutor(context) }
+    LaunchedEffect(assistantPrefs.agentHandsEnabled) {
+        context.getSharedPreferences("shyly_agent_gate", 0).edit()
+            .putBoolean("agent_hands", assistantPrefs.agentHandsEnabled).apply()
+    }
     var flashlightOn by remember { mutableStateOf<Boolean?>(null) }
     var hubMessage by remember { mutableStateOf("") }
     var liveKeyDraft by remember { mutableStateOf("") }
@@ -323,6 +327,7 @@ private fun AssistantApp(
                 onOpenAccessibilitySettings = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 },
+                onAgentHandsChange = { v -> scope.launch { prefsRepo.setAgentHandsEnabled(v) } },
                 gatewayStatus = "Gateway: shyly-ai-gateway-rakesh-2027.onrender.com (Gemini). API key stays on the gateway, not in the app.",
                 liveEnabled = assistantPrefs.liveEnabled,
                 onLiveEnabledChange = { v ->

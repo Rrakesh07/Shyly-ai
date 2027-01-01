@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">SHYLY AI</string>
-    <string name="accessibility_description">Lets SHYLY AI perform system actions you ask for: Back, Home, Recents, notifications, quick settings, lock screen. SHYLY does not read your screen content.</string>
+    <string name="accessibility_description">Agent Hands: only when you ask and turn it on, SHYLY can see the screen to tap, type and scroll for you, with a Stop button. Banking, payment and password screens are blocked. SHYLY never types passwords or codes.</string>
 </resources>
