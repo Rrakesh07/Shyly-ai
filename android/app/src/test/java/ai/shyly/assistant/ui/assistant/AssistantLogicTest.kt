@@ -34,9 +34,19 @@ class AssistantLogicTest {
     }
 
     @Test fun orbHeroShrinksForChatAndKeyboard() {
-        assertEquals(220, orbSizeDp(0, keyboardVisible = false, voiceActive = false))
+        // 5.0 premium hero: bigger mascot when idle and empty.
+        assertEquals(248, orbSizeDp(0, keyboardVisible = false, voiceActive = false))
+        // Chat growth shrinks the hero step by step, never grows it.
+        assertEquals(176, orbSizeDp(2, keyboardVisible = false, voiceActive = false))
+        assertEquals(128, orbSizeDp(6, keyboardVisible = false, voiceActive = false))
         assertEquals(72, orbSizeDp(20, keyboardVisible = false, voiceActive = false))
-        assertTrue(orbSizeDp(0, keyboardVisible = true, voiceActive = false) < 220)
+        // Keyboard always wins room back, empty or mid-chat.
+        assertEquals(120, orbSizeDp(0, keyboardVisible = true, voiceActive = false))
+        assertEquals(76, orbSizeDp(2, keyboardVisible = true, voiceActive = false))
+        assertTrue(orbSizeDp(0, keyboardVisible = true, voiceActive = false) < 248)
+        // Short windows cap the hero too.
+        assertTrue(orbSizeDp(0, keyboardVisible = false, voiceActive = false, availableHeightDp = 500) <= 120)
+        assertTrue(orbSizeDp(0, keyboardVisible = false, voiceActive = false, availableHeightDp = 400) <= 84)
     }
 
     @Test fun errorStatusNeverSaysReady() {

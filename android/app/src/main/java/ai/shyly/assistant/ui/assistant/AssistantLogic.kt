@@ -49,7 +49,7 @@ internal fun selectCaptionExchange(messages: List<Message>): CaptionExchange {
 }
 
 /**
- * Orb diameter in dp: a ~220dp hero when idle and empty, medium while a
+ * Orb diameter in dp: a 248dp premium hero when idle and empty, medium while a
  * short voice exchange is on screen, small in a long chat, and always
  * smaller when the keyboard or a short window needs the room.
  */
