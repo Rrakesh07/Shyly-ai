@@ -39,9 +39,26 @@ internal object SocialAuthPolicy {
     }
 
     fun setupMessage(provider: SocialProvider): String =
-        "${provider.label} sign-in is built into Shyly but not switched on yet. " +
-            "Enable ${provider.label} in Firebase Authentication and add its client ID to the build. " +
-            "Email sign-in works now."
+        "${provider.label} sign-in needs setup. Email sign-in works now."
+
+    /** Exact owner steps to switch a provider on; shown in the setup sheet. */
+    fun setupSteps(provider: SocialProvider): List<String> = when (provider) {
+        SocialProvider.GOOGLE -> listOf(
+            "Firebase Console > Authentication > Sign-in method > enable Google.",
+            "Add the app SHA-1 fingerprint in Firebase project settings.",
+            "Put the Google Web client ID in the build, then install the new build.",
+        )
+        SocialProvider.GITHUB -> listOf(
+            "Firebase Console > Authentication > Sign-in method > enable GitHub.",
+            "Create a GitHub OAuth app and enable Device Flow on it.",
+            "Put the GitHub client ID in the build, then install the new build.",
+        )
+        SocialProvider.FACEBOOK -> listOf(
+            "Firebase Console > Authentication > Sign-in method > enable Facebook.",
+            "Create a Facebook app with Android platform and the shyly://auth/facebook redirect.",
+            "Put the Facebook app ID in the build, then install the new build.",
+        )
+    }
 
     fun postBody(provider: SocialProvider, credential: String): String {
         val key = if (provider == SocialProvider.GOOGLE) "id_token" else "access_token"

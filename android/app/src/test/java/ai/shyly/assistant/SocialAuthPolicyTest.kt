@@ -21,6 +21,13 @@ class SocialAuthPolicyTest {
         val msg = SocialAuthPolicy.readableError(SocialProvider.GITHUB, "OPERATION_NOT_ALLOWED")
         assertTrue(msg.contains("Firebase"))
     }
+    @Test fun setupMessageIsShortAndStepsAreExact() {
+        SocialProvider.entries.forEach { provider ->
+            assertTrue(SocialAuthPolicy.setupMessage(provider).length < 60)
+            assertEquals(3, SocialAuthPolicy.setupSteps(provider).size)
+            assertTrue(SocialAuthPolicy.setupSteps(provider).first().contains("Firebase"))
+        }
+    }
     @Test fun facebookUrlUsesShylyRedirect() {
         val url = SocialAuthPolicy.facebookAuthUrl("12345")
         assertTrue(url.contains("client_id=12345"))

@@ -35,7 +35,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -61,6 +64,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -82,6 +87,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.shyly.assistant.SocialAuthPolicy
 import ai.shyly.assistant.SocialProvider
 import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.ui.brand.ShylyBrandLockup
@@ -131,6 +137,7 @@ internal fun AuthScreen(
     var createAccount by rememberSaveable { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
     var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var setupProvider by remember { mutableStateOf<SocialProvider?>(null) }
     // Field errors appear once the user has had a fair chance: after a
     // submit/forgot attempt, or after leaving a field they filled in.
     var attempted by remember { mutableStateOf(false) }
@@ -183,7 +190,7 @@ internal fun AuthScreen(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp)
                 .graphicsLayer(alpha = entry, translationY = (1f - entry) * 28f),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -191,7 +198,7 @@ internal fun AuthScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     AppearancePill(onClick = { showAppearance = true })
                 }
-                Spacer(Modifier.height(if (compactHeight) 2.dp else 10.dp))
+                Spacer(Modifier.height(if (compactHeight) 0.dp else 4.dp))
 
                 // Hero: the living orb over the wordmark. It smiles once the
                 // form is ready to go (or a reset email is on its way).
@@ -199,7 +206,7 @@ internal fun AuthScreen(
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ShylyLogo(modifier = Modifier.size(if (compactHeight) 84.dp else 112.dp))
+                    ShylyLogo(modifier = Modifier.size(if (compactHeight) 72.dp else 92.dp))
                     ShylyWordmark()
                     if (!compactHeight) {
                         Spacer(Modifier.height(4.dp))
@@ -212,11 +219,11 @@ internal fun AuthScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(if (compactHeight) 16.dp else 26.dp))
+                Spacer(Modifier.height(if (compactHeight) 10.dp else 16.dp))
 
                 GlassPanel(
                     Modifier.fillMaxWidth().animateContentSize(),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 26.dp),
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 20.dp),
                 ) {
                     Text(
                         AuthForm.title(mode),
@@ -229,10 +236,13 @@ internal fun AuthScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(16.dp))
 
-                    SocialButtons(enabled = !state.signingIn, onSocial = onSocial)
-                    Spacer(Modifier.height(18.dp))
+                    SocialButtons(enabled = !state.signingIn) { provider ->
+                        if (SocialAuthPolicy.isConfigured(provider)) onSocial(provider)
+                        else setupProvider = provider
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
                         Text(
@@ -242,7 +252,7 @@ internal fun AuthScreen(
                         )
                         Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(12.dp))
 
                     OutlinedTextField(
                         value = email,
@@ -415,6 +425,9 @@ internal fun AuthScreen(
     if (showAppearance) {
         AppearanceDialog(state.themeMode, onThemeModeSelected) { showAppearance = false }
     }
+    setupProvider?.let { provider ->
+        SocialSetupSheet(provider) { setupProvider = null }
+    }
 }
 
 /**
@@ -514,11 +527,11 @@ private fun AppearancePill(onClick: () -> Unit) {
             .clip(CircleShape)
             .background(colors.surface.copy(alpha = 0.55f))
             .border(1.dp, colors.outlineVariant.copy(alpha = 0.8f), CircleShape),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     ) {
         AuthGlyph(kind = GlyphKind.APPEARANCE, active = true, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("Appearance", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
+        Text("Appearance", color = colors.onSurface, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -577,19 +590,17 @@ private fun GradientSubmitButton(
     }
 }
 
-/** One compact line for a server error or notice — never a big red box. */
+/** One compact premium note — neutral glass, never a brown/red block. */
 @Composable
 private fun AuthMessage(text: String, isError: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val container = if (isError) colors.errorContainer else colors.primaryContainer
-    val content = if (isError) colors.onErrorContainer else colors.onPrimaryContainer
     Row(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(container.copy(alpha = 0.55f))
-            .border(1.dp, content.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            .background(colors.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, colors.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
@@ -598,10 +609,58 @@ private fun AuthMessage(text: String, isError: Boolean) {
             kind = if (isError) GlyphKind.WARNING else GlyphKind.INFO,
             active = true,
             modifier = Modifier.size(18.dp),
-            activeColor = content,
+            activeColor = if (isError) colors.error else colors.primary,
         )
         Spacer(Modifier.width(10.dp))
-        Text(text, color = content, style = MaterialTheme.typography.bodySmall)
+        Text(text, color = colors.onSurface, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SocialSetupSheet(provider: SocialProvider, onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            SocialGlyph(provider, Modifier.size(44.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "${provider.label} sign-in needs setup",
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "It is built into Shyly. Switch it on once:",
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            SocialAuthPolicy.setupSteps(provider).forEachIndexed { index, step ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape)
+                            .background(colors.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("${index + 1}", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(step, color = colors.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            GradientSubmitButton(label = "Use email instead", loading = false, enabled = true, onClick = onDismiss)
+        }
     }
 }
 
@@ -855,7 +914,7 @@ private fun ConfigurationNoticeDarkPreview() {
 /** Premium social sign-in row: Google, GitHub, Facebook. */
 @Composable
 private fun SocialButtons(enabled: Boolean, onSocial: (SocialProvider) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SocialButton(SocialProvider.GOOGLE, enabled, onSocial)
         SocialButton(SocialProvider.GITHUB, enabled, onSocial)
         SocialButton(SocialProvider.FACEBOOK, enabled, onSocial)
@@ -868,7 +927,7 @@ private fun SocialButton(provider: SocialProvider, enabled: Boolean, onSocial: (
     androidx.compose.material3.OutlinedButton(
         onClick = { onSocial(provider) },
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("social-${provider.name.lowercase()}"),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("social-${provider.name.lowercase()}"),
         shape = RoundedCornerShape(16.dp),
         colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
             containerColor = colors.surface.copy(alpha = 0.55f),
@@ -876,45 +935,58 @@ private fun SocialButton(provider: SocialProvider, enabled: Boolean, onSocial: (
         ),
         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        SocialGlyph(provider, Modifier.size(22.dp))
+        SocialGlyph(provider, Modifier.size(24.dp))
         Spacer(Modifier.width(12.dp))
         Text("Continue with ${provider.label}", style = MaterialTheme.typography.labelLarge)
     }
 }
 
-/** Simple original brand glyphs drawn on Canvas (no copied logo assets). */
+/**
+ * Accurate brand marks for the sign-in buttons, drawn from the providers'
+ * standard 24dp / 16dp vector geometry (nominative use on auth buttons).
+ */
 @Composable
 private fun SocialGlyph(provider: SocialProvider, modifier: Modifier = Modifier) {
     val onSurface = MaterialTheme.colorScheme.onSurface
     Canvas(modifier) {
-        val s = size.minDimension; val c = Offset(size.width/2, size.height/2)
+        val s = size.minDimension
+        fun drawBrand(pathData: String, viewBox: Float, color: Color) {
+            val path = PathParser().parsePathString(pathData).toPath()
+            withTransform({
+                translate((size.width - s) / 2f, (size.height - s) / 2f)
+                scale(s / viewBox, s / viewBox, Offset.Zero)
+            }) { drawPath(path, color) }
+        }
         when (provider) {
             SocialProvider.GOOGLE -> {
-                // Four-colour G ring with opening + bar
-                val cols = listOf(Color(0xFFEA4335), Color(0xFFFBBC05), Color(0xFF34A853), Color(0xFF4285F4))
-                cols.forEachIndexed { i, col ->
-                    drawArc(col, startAngle = -50f + i*90f, sweepAngle = 82f, useCenter = false,
-                        topLeft = Offset(c.x-s*0.42f, c.y-s*0.42f), size = Size(s*0.84f, s*0.84f),
-                        style = Stroke(width = s*0.17f, cap = StrokeCap.Butt))
-                }
-                drawLine(Color(0xFF4285F4), Offset(c.x, c.y), Offset(c.x+s*0.44f, c.y), strokeWidth = s*0.17f)
+                drawBrand(
+                    "M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z",
+                    24f, Color(0xFF4285F4),
+                )
+                drawBrand(
+                    "M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z",
+                    24f, Color(0xFF34A853),
+                )
+                drawBrand(
+                    "M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z",
+                    24f, Color(0xFFFBBC05),
+                )
+                drawBrand(
+                    "M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z",
+                    24f, Color(0xFFEA4335),
+                )
             }
-            SocialProvider.GITHUB -> {
-                // Cat-head silhouette suggestion: circle + ears
-                drawCircle(onSurface, s*0.40f, Offset(c.x, c.y+s*0.06f))
-                drawPath(Path().apply {
-                    moveTo(c.x-s*0.34f, c.y-s*0.18f); lineTo(c.x-s*0.40f, c.y-s*0.46f); lineTo(c.x-s*0.10f, c.y-s*0.30f); close()
-                    moveTo(c.x+s*0.34f, c.y-s*0.18f); lineTo(c.x+s*0.40f, c.y-s*0.46f); lineTo(c.x+s*0.10f, c.y-s*0.30f); close()
-                }, onSurface)
-            }
+            SocialProvider.GITHUB -> drawBrand(
+                "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z",
+                16f, onSurface,
+            )
             SocialProvider.FACEBOOK -> {
-                drawCircle(Color(0xFF1877F2), s*0.46f, c)
-                // white f stem + crossbar
-                drawLine(Color.White, Offset(c.x+s*0.08f, c.y+s*0.34f), Offset(c.x+s*0.08f, c.y-s*0.30f), strokeWidth = s*0.15f, cap = StrokeCap.Round)
-                drawLine(Color.White, Offset(c.x-s*0.10f, c.y-s*0.02f), Offset(c.x+s*0.22f, c.y-s*0.02f), strokeWidth = s*0.13f, cap = StrokeCap.Round)
-                drawArc(Color.White, startAngle = 180f, sweepAngle = 120f, useCenter = false,
-                    topLeft = Offset(c.x-s*0.02f, c.y-s*0.44f), size = Size(s*0.34f, s*0.34f),
-                    style = Stroke(width = s*0.14f, cap = StrokeCap.Round))
+                // White disc behind so the f cut-out reads white on any theme.
+                drawCircle(Color.White, s * 0.5f, center)
+                drawBrand(
+                    "M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z",
+                    24f, Color(0xFF1877F2),
+                )
             }
         }
     }

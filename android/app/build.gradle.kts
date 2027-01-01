@@ -50,8 +50,8 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 60)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "6.0.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 61)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "6.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 5.0 bundled ML Kit native brains: ship arm64 (modern phones,
         // incl. Rakesh's Nothing Phone) instead of 4 ABIs at 200MB+.
