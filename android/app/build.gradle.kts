@@ -16,12 +16,20 @@ require(Regex("https://[a-zA-Z0-9.-]+/v1/chat|http://127\\.0\\.0\\.1:[0-9]+/v1/c
     "Expected SHYLY_DEBUG_CHAT_URL to be HTTPS /v1/chat or http://127.0.0.1:<port>/v1/chat"
 }
 val firebaseKey = providers.environmentVariable("SHYLY_FIREBASE_CLIENT_KEY").orElse("").get()
-// Social login client IDs (public identifiers, not secrets). Empty until
-// each provider is enabled in Firebase; the app then shows a setup-needed
-// message instead of faking sign-in. See docs/SOCIAL_LOGIN.md.
-val googleWebClientId = providers.environmentVariable("SHYLY_GOOGLE_WEB_CLIENT_ID").orElse("").get()
+// Social login client IDs (public identifiers, not secrets). The Google
+// Web client ID is baked in as the default so the Google button runs the
+// real Credential Manager flow out of the box; the build environment can
+// still override it. GitHub/Facebook stay empty until enabled, and the app
+// shows a setup-needed message for them instead of faking sign-in.
+// See docs/SOCIAL_LOGIN.md.
+val googleWebClientId = providers.environmentVariable("SHYLY_GOOGLE_WEB_CLIENT_ID").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: "549448802060-a60qhsuhqhpm6l155u0g73tbojkp8go5.apps.googleusercontent.com"
 val githubClientId = providers.environmentVariable("SHYLY_GITHUB_CLIENT_ID").orElse("").get()
 val facebookAppId = providers.environmentVariable("SHYLY_FACEBOOK_APP_ID").orElse("").get()
+require(Regex("[0-9]+-[a-z0-9]+\\.apps\\.googleusercontent\\.com").matches(googleWebClientId)) {
+    "Invalid Google Web client ID format"
+}
 require(Regex("https://[a-zA-Z0-9.-]+/v1/chat").matches(gateway)) { "Expected HTTPS gateway /v1/chat" }
 require(firebaseKey.isEmpty() || Regex("[A-Za-z0-9_-]{16,100}").matches(firebaseKey)) { "Invalid Firebase public client key format" }
 val signingFields = listOf("SHYLY_KEYSTORE_PATH", "SHYLY_KEY_ALIAS", "SHYLY_STORE_PASSWORD", "SHYLY_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
@@ -50,8 +58,8 @@ android {
         applicationId = "ai.shyly.assistant.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 61)
-        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "6.1.0"
+        versionCode = (providers.gradleProperty("SHYLY_VERSION_CODE").orNull?.toIntOrNull() ?: 62)
+        versionName = providers.gradleProperty("SHYLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "6.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 5.0 bundled ML Kit native brains: ship arm64 (modern phones,
         // incl. Rakesh's Nothing Phone) instead of 4 ABIs at 200MB+.

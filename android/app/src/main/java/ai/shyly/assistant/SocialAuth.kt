@@ -29,8 +29,10 @@ enum class SocialProvider(val label: String, val firebaseId: String) {
 }
 
 /** Pure, unit-testable social-auth decisions. No secrets live here:
- *  client IDs come from protected build environment variables and are
- *  empty until Rakesh enables each provider (see docs/SOCIAL_LOGIN.md). */
+ *  the public Google Web client ID is baked into BuildConfig as the
+ *  default (build env can override it); GitHub/Facebook client IDs come
+ *  from the build environment and stay empty until enabled
+ *  (see docs/SOCIAL_LOGIN.md). */
 internal object SocialAuthPolicy {
     fun isConfigured(provider: SocialProvider): Boolean = when (provider) {
         SocialProvider.GOOGLE -> BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank()

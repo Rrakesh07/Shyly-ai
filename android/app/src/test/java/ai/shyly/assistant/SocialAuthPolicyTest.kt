@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SocialAuthPolicyTest {
+    @Test fun googleIsConfiguredByDefault() {
+        // 6.2.0 bakes the public Google Web client ID as the BuildConfig
+        // fallback, so the Google button runs Credential Manager instead
+        // of showing the setup-needed sheet.
+        assertTrue(BuildConfig.GOOGLE_WEB_CLIENT_ID.endsWith(".apps.googleusercontent.com"))
+        assertTrue(SocialAuthPolicy.isConfigured(SocialProvider.GOOGLE))
+    }
     @Test fun postBodyUsesIdTokenForGoogle() {
         assertEquals(
             "id_token=abc+123&providerId=google.com",
