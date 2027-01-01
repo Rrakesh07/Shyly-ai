@@ -25,6 +25,7 @@ import ai.shyly.assistant.ui.screens.MediaScreen
 import ai.shyly.assistant.ui.screens.MusicScreen
 import ai.shyly.assistant.ui.screens.SecurityScreen
 import ai.shyly.assistant.ui.screens.WelcomeScreen
+import ai.shyly.assistant.ui.splash.ShylySplashScreen
 import ai.shyly.assistant.data.preferences.AssistantPrefs
 import ai.shyly.assistant.data.preferences.AssistantPrefsRepository
 import ai.shyly.assistant.live.LiveKeyStore
@@ -101,6 +102,14 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(model.signedIn) {
                     if (!model.signedIn) voiceController.stopAll()
                 }
+                var showSplash by remember { mutableStateOf(true) }
+                if (showSplash) {
+                    ShylySplashScreen(
+                        onAnimationFinished = {
+                            showSplash = false
+                        }
+                    )
+                } else {
                 ShylyBackdrop {
                     when (destinationFor(
                         configured = BuildConfig.CHAT_URL.isNotEmpty() && BuildConfig.FIREBASE_KEY.isNotEmpty(),
@@ -148,6 +157,7 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
+                }
                 }
             }
         }
