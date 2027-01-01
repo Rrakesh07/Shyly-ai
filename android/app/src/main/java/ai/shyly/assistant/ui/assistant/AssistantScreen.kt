@@ -69,7 +69,8 @@ import ai.shyly.assistant.data.preferences.ShylyThemeMode
 import ai.shyly.assistant.data.preferences.VoicePreferences
 import ai.shyly.assistant.language.AssistantLanguage
 import ai.shyly.assistant.ui.components.ShylySheet
-import ai.shyly.assistant.ui.orb.MascotOrb
+import ai.shyly.assistant.ui.orb.LiveOrb
+import ai.shyly.assistant.ui.orb.OrbSounds
 import ai.shyly.assistant.ui.orb.toMascotMood
 import ai.shyly.assistant.ui.settings.AppearanceDialog
 import ai.shyly.assistant.voice.VoiceAssistantController
@@ -335,14 +336,14 @@ internal fun AssistantScreen(
                 },
                 contentAlignment = Alignment.Center,
             ) {
-                MascotOrb(
+                LiveOrb(
                     mood = displayEmotion.toMascotMood(),
                     modifier = Modifier
                         .size(orbSize)
                         .clickable(
                             onClickLabel = voiceTapLabel(uiState.voiceState),
                             role = Role.Button,
-                        ) { toggleVoice() }
+                        ) { OrbSounds.click(); toggleVoice() }
                         .semantics {
                             contentDescription =
                                 "Assistant orb. ${voiceTapLabel(uiState.voiceState)}."

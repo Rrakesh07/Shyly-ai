@@ -16,6 +16,11 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.animation.ValueAnimator
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
 import ai.shyly.assistant.agent.AgentRuntime
 import ai.shyly.assistant.agent.AgentSafety
 import ai.shyly.assistant.agent.ScreenSnapshot
@@ -39,6 +44,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 class ShylyAccessibilityService : AccessibilityService() {
 
     private var stopPill: View? = null
+    private var bubble: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var arrow: View? = null
+    private var arrowParams: WindowManager.LayoutParams? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -52,13 +62,13 @@ class ShylyAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        hideStopPill()
+        hideStopPill(); hideBubble(); hideArrow()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        hideStopPill()
+        hideStopPill(); hideBubble(); hideArrow()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -158,6 +168,13 @@ class ShylyAccessibilityService : AccessibilityService() {
         // Prefer a fresh node tap by label; fall back to the cached centre.
         if (element.label.isNotBlank() && tapText(element.label)) return true
         return gestureTap(element.centerX.toFloat(), element.centerY.toFloat(), 90L)
+    }
+
+    internal fun longPressIndex(index: Int): Boolean {
+        if (safetyBlock() != null) return false
+        val element = lastIndexed.firstOrNull { it.index == index } ?: return false
+        if (element.label.isNotBlank() && tapText(element.label, longPress = true)) return true
+        return gestureTap(element.centerX.toFloat(), element.centerY.toFloat(), 650L)
     }
 
     internal fun typeAtIndex(index: Int, text: String): Boolean {
@@ -265,6 +282,11 @@ class ShylyAccessibilityService : AccessibilityService() {
     }
 
     private fun gestureTap(x: Float, y: Float, durationMs: Long): Boolean {
+        moveArrowTo(x.toInt(), y.toInt())
+        runCatching {
+            (getSystemService(AUDIO_SERVICE) as AudioManager)
+                .playSoundEffect(AudioManager.FX_KEY_CLICK, 0.6f)
+        }
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, max(50L, durationMs)))
@@ -321,6 +343,7 @@ class ShylyAccessibilityService : AccessibilityService() {
     // ------------------------------------------------------------- stop pill
 
     internal fun showStopPill() {
+        showBubble()
         if (stopPill != null) return
         runCatching {
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -357,7 +380,139 @@ class ShylyAccessibilityService : AccessibilityService() {
         runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(pill) }
     }
 
+    // ------------------------------------------ floating bubble + arrow (7.0)
+    // TYPE_ACCESSIBILITY_OVERLAY: no SYSTEM_ALERT_WINDOW permission needed.
+    // Bubble is draggable; tap stops a running task or opens Shyly.
+    // Arrow is not touchable, flies to the tap target before each click.
+
+    internal fun toggleBubble() { if (bubble == null) showBubble() else hideBubble() }
+
+    internal fun showBubble() {
+        if (bubble != null) return
+        mainHandler.post {
+            if (bubble != null) return@post
+            runCatching {
+                val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                val view = TextView(this).apply {
+                    text = "➤"; textSize = 24f; gravity = Gravity.CENTER
+                    setTextColor(0xFFFFFFFF.toInt())
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        colors = intArrayOf(0xFF35E0FF.toInt(), 0xFF8B5CFF.toInt())
+                        orientation = android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+                        setStroke(3, 0xFFFFFFFF.toInt())
+                    }
+                }
+                val size = (62 * resources.displayMetrics.density).toInt()
+                val params = WindowManager.LayoutParams(
+                    size, size,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = resources.displayMetrics.widthPixels - size - 24
+                    y = resources.displayMetrics.heightPixels / 3
+                }
+                var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+                view.setOnTouchListener { v, e ->
+                    when (e.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = e.rawX; downY = e.rawY; startX = params.x; startY = params.y; moved = false; true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
+                            if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > 18) moved = true
+                            params.x = startX + dx; params.y = startY + dy
+                            runCatching { wm.updateViewLayout(v, params) }; true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!moved) {
+                                if (AgentRuntime.state.value.active) {
+                                    ai.shyly.assistant.agent.PhoneControlService.requestStopFromPill()
+                                } else {
+                                    runCatching {
+                                        startActivity(
+                                            android.content.Intent(this, ai.shyly.assistant.MainActivity::class.java)
+                                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                wm.addView(view, params)
+                bubble = view; bubbleParams = params
+            }
+        }
+    }
+
+    internal fun hideBubble() {
+        val view = bubble ?: return
+        bubble = null; bubbleParams = null
+        mainHandler.post { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(view) } }
+    }
+
+    private fun ensureArrow(): Boolean {
+        if (arrow != null) return true
+        return runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val view = TextView(this).apply {
+                text = "➤"; textSize = 34f; gravity = Gravity.CENTER
+                setTextColor(0xFF35E0FF.toInt())
+                setShadowLayer(10f, 0f, 0f, 0xFF8B5CFF.toInt())
+                rotation = -35f
+            }
+            val size = (56 * resources.displayMetrics.density).toInt()
+            val params = WindowManager.LayoutParams(
+                size, size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = 0 }
+            wm.addView(view, params)
+            arrow = view; arrowParams = params
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Fly the arrow pointer to the tap target, then fade it out. */
+    internal fun moveArrowTo(targetX: Int, targetY: Int) {
+        mainHandler.post {
+            if (!ensureArrow()) return@post
+            val view = arrow ?: return@post
+            val params = arrowParams ?: return@post
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            view.alpha = 1f
+            val fromX = params.x; val fromY = params.y
+            val toX = targetX - view.width / 3; val toY = targetY - view.height / 3
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 260
+                addUpdateListener { anim ->
+                    val f = anim.animatedValue as Float
+                    params.x = (fromX + (toX - fromX) * f).toInt()
+                    params.y = (fromY + (toY - fromY) * f).toInt()
+                    runCatching { wm.updateViewLayout(view, params) }
+                }
+                start()
+            }
+            mainHandler.removeCallbacksAndMessages(ARROW_TOKEN)
+            mainHandler.postAtTime({ view.alpha = 0f }, ARROW_TOKEN, android.os.SystemClock.uptimeMillis() + 1400)
+        }
+    }
+
+    private fun hideArrow() {
+        val view = arrow ?: return
+        arrow = null; arrowParams = null
+        mainHandler.post { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(view) } }
+    }
+
     companion object {
+        private val ARROW_TOKEN = Any()
         @Volatile
         private var instance: ShylyAccessibilityService? = null
 

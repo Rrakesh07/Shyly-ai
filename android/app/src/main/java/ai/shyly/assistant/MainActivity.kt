@@ -20,9 +20,7 @@ import ai.shyly.assistant.ui.assistant.HomeHub
 import ai.shyly.assistant.ui.emotion.EmotionDetector
 import ai.shyly.assistant.ui.orb.MascotMood
 import ai.shyly.assistant.ui.screens.CommandHubSettingsScreen
-import ai.shyly.assistant.ui.screens.DeviceControllerScreen
-import ai.shyly.assistant.ui.screens.MediaScreen
-import ai.shyly.assistant.ui.screens.MusicScreen
+import ai.shyly.assistant.ui.screens.AgentScreen
 import ai.shyly.assistant.ui.screens.SecurityScreen
 import ai.shyly.assistant.ui.screens.WelcomeScreen
 import ai.shyly.assistant.ui.splash.ShylySplashScreen
@@ -315,33 +313,17 @@ private fun AssistantApp(
         mood = mood,
         audioLevel = model.uiState.audioLevel,
         statusText = hubMessage,
-        controlsContent = {
-            DeviceControllerScreen(
-                flashlightOn = flashlightOn,
-                onFlashlight = { on ->
-                    val r = executor.deviceControl("flashlight", if (on) "on" else "off")
-                    hubMessage = r.messageText()
-                    if (r is ai.shyly.assistant.tools.ActionResult.Success) flashlightOn = on
+        agentContent = {
+            AgentScreen(
+                accessibilityEnabled = ShylyAccessibilityService.isEnabled(context),
+                agentHandsEnabled = assistantPrefs.agentHandsEnabled,
+                onOpenAccessibility = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 },
-                onPanel = { panel -> hubMessage = executor.openSettings(panel).messageText() },
-                volumePercent = null,
-                onVolume = { pct -> hubMessage = executor.deviceControl("volume", pct.toString()).messageText() },
-                batteryPercent = executor.batteryInfo().percent,
-                storageUsedPercent = executor.storageInfo().let { if (it.totalBytes > 0) ((it.totalBytes - it.freeBytes) * 100 / it.totalBytes).toInt() else null },
-                ramUsedPercent = executor.ramInfo().let { if (it.totalBytes > 0) ((it.totalBytes - it.availableBytes) * 100 / it.totalBytes).toInt() else null },
-            )
-        },
-        musicContent = {
-            MusicScreen(
-                onMediaKey = { key -> hubMessage = executor.mediaKey(key).messageText() },
-                onOpenApp = { app -> hubMessage = executor.openApp(app).messageText() },
-                onSleepTimer = { mins -> hubMessage = executor.setAlarmOrTimer(null, null, mins * 60, "Sleep timer").messageText() },
-            )
-        },
-        mediaContent = {
-            MediaScreen(
-                onYouTubeSearch = { q -> hubMessage = executor.playMedia(q, "youtube").messageText() },
-                onCast = { hubMessage = executor.openSettings("cast").messageText() },
+                onAgentHandsChange = { v -> scope.launch { prefsRepo.setAgentHandsEnabled(v) } },
+                onToggleBubble = { ShylyAccessibilityService.service()?.toggleBubble() },
+                onRunTask = { task -> model.send("agent " + task) },
+                onStop = { model.stop() },
             )
         },
         securityContent = {

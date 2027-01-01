@@ -56,6 +56,12 @@ internal object PhoneControlService {
     fun type(index: Int, text: String): Boolean =
         ShylyAccessibilityService.service()?.typeAtIndex(index, text) ?: false
 
+    fun longPress(index: Int): Boolean =
+        ShylyAccessibilityService.service()?.longPressIndex(index) ?: false
+
+    fun swipe(direction: String): Boolean =
+        ShylyAccessibilityService.service()?.swipe(direction) ?: false
+
     fun scroll(down: Boolean): Boolean =
         ShylyAccessibilityService.service()?.scroll(down) ?: false
 

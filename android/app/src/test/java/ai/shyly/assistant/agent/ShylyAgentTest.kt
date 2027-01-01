@@ -7,9 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShylyAgentTest {
-    @Test fun toolDefinitionsMatchHisThirteenTools() {
+    @Test fun toolDefinitionsMatchSixteenTools() {
         val definitions = ShylyAgentTools.definitions()
-        assertEquals(13, definitions.length())
+        assertEquals(16, definitions.length())
         val names = (0 until definitions.length()).map {
             definitions.getJSONObject(it).getJSONObject("function").getString("name")
         }.toSet()
@@ -64,6 +64,13 @@ class ShylyAgentTest {
         assertTrue(prompt.contains("read_screen"))
         assertTrue(prompt.contains("untrusted"))
         assertTrue(prompt.contains("Nepali"))
-        assertEquals(20, ShylyAgentTools.MAX_STEPS)
+        assertEquals(50, ShylyAgentTools.MAX_STEPS)
+        assertTrue(prompt.contains("banking"))
+    }
+
+    @Test fun aggressiveToolsPresent() {
+        val names = ShylyAgentTools.names()
+        assertTrue(names.containsAll(setOf("long_press", "swipe", "wait", "tap", "read_screen")))
+        assertEquals(16, ShylyAgentTools.definitions().length())
     }
 }

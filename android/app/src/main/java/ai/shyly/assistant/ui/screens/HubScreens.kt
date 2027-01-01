@@ -63,7 +63,7 @@ import ai.shyly.assistant.data.preferences.AssistantPrefs
 import ai.shyly.assistant.data.preferences.LanguageMode
 import ai.shyly.assistant.ui.components.GlassPanel
 import ai.shyly.assistant.ui.orb.MascotMood
-import ai.shyly.assistant.ui.orb.MascotOrb
+import ai.shyly.assistant.ui.orb.LiveOrb
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -127,7 +127,7 @@ private fun MascotHeader(
     mascotSize: Dp = 168.dp,
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        MascotOrb(mood = mood, modifier = Modifier.size(mascotSize), reducedMotion = reducedMotion)
+        LiveOrb(mood = mood, modifier = Modifier.size(mascotSize), reducedMotion = reducedMotion)
         Text(
             title,
             style = MaterialTheme.typography.headlineMedium,

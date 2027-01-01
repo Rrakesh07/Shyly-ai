@@ -166,7 +166,7 @@ internal class AgentLoopGuard(private val maxSteps: Int = MAX_STEPS) {
         return repeats <= MAX_REPEATS
     }
     fun stepsUsed() = steps
-    companion object { const val MAX_STEPS = 24; const val MAX_REPEATS = 3 }
+    companion object { const val MAX_STEPS = 50; const val MAX_REPEATS = 3 }
 }
 
 internal data class ScreenSnapshot(

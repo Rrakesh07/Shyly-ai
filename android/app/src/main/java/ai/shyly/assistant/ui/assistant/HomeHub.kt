@@ -48,7 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.shyly.assistant.ui.orb.MascotMood
-import ai.shyly.assistant.ui.orb.MascotOrb
+import ai.shyly.assistant.ui.orb.LiveOrb
 import ai.shyly.assistant.ui.screens.HubGlyph
 import ai.shyly.assistant.ui.screens.HubGlyphIcon
 import ai.shyly.assistant.ui.theme.LocalShylyGlass
@@ -56,18 +56,16 @@ import ai.shyly.assistant.ui.theme.LocalShylyGlass
 /** Command-Hub destinations, in bottom-nav order. */
 enum class HubTab(val label: String) {
     HOME("Home"),
-    CONTROLS("Controls"),
-    MUSIC("Music"),
-    MEDIA("Media"),
+    AGENT("Agent"),
     SECURITY("Security"),
     SETTINGS("Settings"),
 }
 
 /**
  * Bottom-nav shell for the Command Hub. [homeContent] is the existing
- * assistant screen; the other slots take the matching HubScreens composable
- * (DeviceControllerScreen, MusicScreen, MediaScreen, SecurityScreen,
- * CommandHubSettingsScreen) wired by the parent. A compact [MascotOrb]
+ * assistant screen; Agent is the full-control live agent, Security and
+ * Settings keep their screens. Controls/Music/Media tabs were removed in
+ * 7.0 (those actions run through agent commands). A compact [LiveOrb]
  * header (mood + status) sits above every non-Home tab — Home already has
  * its own orb, so it is never doubled.
  *
@@ -84,9 +82,7 @@ fun HomeHub(
     selectedTab: HubTab? = null,
     onTabSelected: ((HubTab) -> Unit)? = null,
     homeContent: @Composable () -> Unit,
-    controlsContent: @Composable () -> Unit = {},
-    musicContent: @Composable () -> Unit = {},
-    mediaContent: @Composable () -> Unit = {},
+    agentContent: @Composable () -> Unit = {},
     securityContent: @Composable () -> Unit = {},
     settingsContent: @Composable () -> Unit = {},
 ) {
@@ -120,9 +116,7 @@ fun HomeHub(
             ) { current ->
                 when (current) {
                     HubTab.HOME -> homeContent()
-                    HubTab.CONTROLS -> controlsContent()
-                    HubTab.MUSIC -> musicContent()
-                    HubTab.MEDIA -> mediaContent()
+                    HubTab.AGENT -> agentContent()
                     HubTab.SECURITY -> securityContent()
                     HubTab.SETTINGS -> settingsContent()
                 }
@@ -143,7 +137,7 @@ private fun HubHeader(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MascotOrb(
+        LiveOrb(
             mood = mood,
             modifier = Modifier.size(64.dp),
             audioLevel = audioLevel,
@@ -188,8 +182,7 @@ private fun HubBottomNav(
     val shape = RoundedCornerShape(28.dp)
     val tabs = HubTab.entries
     val glyphs = listOf(
-        HubGlyph.HOME, HubGlyph.GRID, HubGlyph.MUSIC,
-        HubGlyph.VIDEO, HubGlyph.SHIELD, HubGlyph.GEAR,
+        HubGlyph.HOME, HubGlyph.BOLT, HubGlyph.SHIELD, HubGlyph.GEAR,
     )
 
     BoxWithConstraints(
